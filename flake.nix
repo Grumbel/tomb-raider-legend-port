@@ -47,7 +47,8 @@
             ${./native/wins-mixed-vertex-texturing.patch} \
             ${./native/wins-swapchain-profile.patch} \
             ${./native/wins-render-profile.patch} \
-            ${./native/wins-render-affinity.patch}
+            ${./native/wins-render-affinity.patch} \
+            ${./native/wins-legend-resolution.patch}
           runHook postPatch
         '';
 
@@ -76,13 +77,22 @@
         name = "tomb-raider-legend";
         runtimeInputs = [ pkgs.coreutils ];
         text = ''
+          usage='Usage: tomb-raider-legend [--resolution WIDTHxHEIGHT] [GAME_DIRECTORY]'
           if [[ "''${1:-}" == --help ]]; then
-            printf 'Usage: tomb-raider-legend [GAME_DIRECTORY]\n'
+            printf '%s\n' "$usage"
             printf 'Run the older Tomb Raider: Legend 1.2 installation in X11.\n'
             exit 0
           fi
+          if [[ "''${1:-}" == --resolution ]]; then
+            if (( $# < 2 )); then
+              printf '%s\n' "$usage" >&2
+              exit 2
+            fi
+            export WINS_TR7_RESOLUTION="$2"
+            shift 2
+          fi
           if (( $# > 1 )); then
-            echo 'Usage: tomb-raider-legend [GAME_DIRECTORY]' >&2
+            printf '%s\n' "$usage" >&2
             exit 2
           fi
 

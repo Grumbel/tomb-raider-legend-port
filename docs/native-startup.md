@@ -12,6 +12,7 @@ On x86-64 Linux with flakes enabled and an X11 or XWayland session:
 ```sh
 nix build
 nix run
+nix run . -- --resolution 1920x1080
 nix run . -- "/path/to/Tomb Raider - Legend"
 ```
 
@@ -20,6 +21,10 @@ With no argument, the launcher uses the older installation in
 It checks the executable fingerprint and stages the game temporarily.
 Game files are supplied at runtime. The Nix store contains the launcher
 and native loader. Use `nix build .#winrun32` for the loader alone.
+
+The game defaults to 800×600. Use `--resolution WIDTHxHEIGHT` to set
+its windowed rendering resolution. The loader accepts widths from
+640 to 4096 and heights from 480 to 4096.
 
 To measure frame timing, run `WINS_D3D9_PROF=1 nix run 2>legend-profile.log`.
 Look for `[WINS:GL]` to identify the active 32-bit OpenGL renderer and
@@ -70,7 +75,8 @@ cp "$legend_repo/native/pe32-dll.zig" native/tr7_pe32_dll.zig
 for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com \
   reg-enum-value module-filename legacy-steam-dll paint-callback \
   additional-swapchain monitor-startup pointer-startup tr7-resource-code \
-  mixed-vertex-texturing swapchain-profile render-profile render-affinity
+  mixed-vertex-texturing swapchain-profile render-profile render-affinity \
+  legend-resolution
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

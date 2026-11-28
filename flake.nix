@@ -132,19 +132,29 @@
           fi
 
           data="''${XDG_DATA_HOME:-$HOME/.local/share}/tomb-raider-legend"
+          config="''${XDG_CONFIG_HOME:-$HOME/.config}/tomb-raider-legend"
           state="''${XDG_STATE_HOME:-$HOME/.local/state}/tomb-raider-legend"
-          mkdir -p -- "$data" "$state"
+          mkdir -p -- "$config" "$state"
+          data=$(realpath -m -- "$data")
           export WINS_TR7_STATE_DIR
           WINS_TR7_STATE_DIR=$(realpath -e -- "$state")
           export LOCALAPPDATA
-          LOCALAPPDATA=$(realpath -e -- "$data")
+          LOCALAPPDATA=$(realpath -e -- "$config")
+
+          if [[ "$data" != "$LOCALAPPDATA" &&
+                ! -e "$LOCALAPPDATA/.options-migrated" ]]; then
+            if [[ -f "$data/wins_reg.bin" ]]; then
+              cp -a --update=none -- "$data/wins_reg.bin" "$LOCALAPPDATA/"
+            fi
+            touch -- "$LOCALAPPDATA/.options-migrated"
+          fi
 
           # Copy legacy saves once without replacing any saves in the new location.
-          if [[ "$LOCALAPPDATA" != "$WINS_TR7_STATE_DIR" &&
+          if [[ "$data" != "$WINS_TR7_STATE_DIR" &&
                 ! -e "$WINS_TR7_STATE_DIR/.saves-migrated" ]]; then
             for item in autosave.dat 'Saved Games'; do
-              if [[ -e "$LOCALAPPDATA/$item" ]]; then
-                cp -a --update=none -- "$LOCALAPPDATA/$item" "$WINS_TR7_STATE_DIR/"
+              if [[ -e "$data/$item" ]]; then
+                cp -a --update=none -- "$data/$item" "$WINS_TR7_STATE_DIR/"
               fi
             done
             touch -- "$WINS_TR7_STATE_DIR/.saves-migrated"

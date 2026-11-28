@@ -5,6 +5,45 @@ unchanged under a Linux i386 PE host. Steam remains a follow-up target.
 Both executables share the same engine code at the same addresses.
 Keep the older executable with its own Bigfile set.
 
+## Reproduce the main-menu run
+
+The older 1.2 build reached its original main menu under native WINS
+and OpenGL on an Xvfb display. The rendered menu included the title,
+Lara, the animated background, and the original menu entries. The
+intro movies were skipped because the i386 FFmpeg decoder libraries
+were unavailable. The game still logs unsupported pixel shader 1.1
+draws. Gameplay, sound output, and the Steam edition are outside
+this verification.
+
+Replay the patch series on the pinned WINS checkout, with
+`legend_repo` set to the absolute path of this repository:
+
+```sh
+cp "$legend_repo/native/pe32-dll.zig" native/tr7_pe32_dll.zig
+for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com \
+  reg-enum-value module-filename legacy-steam-dll paint-callback \
+  additional-swapchain monitor-startup pointer-startup tr7-resource-code \
+  mixed-vertex-texturing
+do
+  git apply "$legend_repo/native/wins-$patch.patch"
+done
+```
+
+Build `winrun32` as described below and make 32-bit X11, GLVND, and
+Mesa available on its host library path. For an isolated test, copy
+`trl.exe` and `binkw32.dll` into a temporary directory and link the
+older installation's Bigfile segments and Bink movies into that
+directory. Pass the full path to the staged executable:
+
+```sh
+WINS_TR7_USE_DEFAULTS=1 xvfb-run -a /path/to/winrun32 \
+  --run --ignore-missing-imports "$staging_directory/trl.exe"
+```
+
+The diagnostic flag is required because the loader still has
+unresolved imports. This command is a reproduction of the menu
+smoke test.
+
 ## Evaluate the native loader
 
 WINS provides an i386 PE host with Win32 and D3D9 shims. The initial
@@ -260,3 +299,14 @@ additional D3D9 draws after loading the embedded resources. In the
 captured run, the native window resized to 640×480 and presented black
 frames. The GL trace reported an unsupported pixel shader 1.1 and a
 fixed-function vertex path paired with a pixel shader.
+
+
+## Mixed vertex and texture-stage rendering
+
+`native/wins-mixed-vertex-texturing.patch` links the existing translated
+D3D9 vertex shader to the fixed-function texture-stage fragment shader.
+It shares the color and texture-coordinate semantics between both
+stages and uses the translated attribute bindings and vertex constants.
+The shader cache distinguishes each vertex program paired with a
+fixed-function texture-stage state. The earlier loader presented
+uniformly black frames. This patch produced the original frontend menu.

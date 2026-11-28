@@ -1,0 +1,136 @@
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -1054,8 +1054,8 @@
+         if (dev.active_vs) |vs| {
+             if (dev.active_ps) |ps| break :blk programFor(vs, ps) orelse return;
+-            return warnOnce(1, "a vertex shader with fixed-function texturing is not implemented; skipped");
++            break :blk fixedProgramFor(dev, elements, vs) orelse return;
+         }
+         if (dev.active_ps != null) return warnOnce(0, "fixed-function transform with a pixel shader is not implemented; skipped");
+-        break :blk fixedProgramFor(dev, elements) orelse return;
++        break :blk fixedProgramFor(dev, elements, null) orelse return;
+     };
+ 
+@@ -1079,5 +1079,5 @@
+     if (prog.loc_half >= 0) gl.glUniform2f(prog.loc_half, 1.0 / @as(f32, @floatFromInt(@max(1, dev.viewport.Width))), -1.0 / @as(f32, @floatFromInt(@max(1, dev.viewport.Height))));
+     if (prog.fixed_key != null) setFixedUniforms(dev, prog);
+-    const clip_mask: u32 = if (if (prog.fixed_key) |fk| fk.pretransformed else false) 0 else (dev.render_states[152] & 0xFF);
++    const clip_mask: u32 = if (if (prog.fixed_key) |fk| prog.vs == null and fk.pretransformed else false) 0 else (dev.render_states[152] & 0xFF);
+     for (0..8) |ci| setEnabled(0x3000 + @as(host.GLenum, @intCast(ci)), (clip_mask & (@as(u32, 1) << @intCast(ci))) != 0);
+     if (prog.loc_clip >= 0 and clip_mask != 0) gl.glUniform4fv(prog.loc_clip, 8, @ptrCast(&dev.clip_planes));
+@@ -1328,7 +1328,7 @@
+ }
+ 
+-fn buildFixed(k: FixedKey) Program {
++fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
+     const gl = &host.gl;
+-    var p: Program = .{ .vs = null, .ps = null, .fixed_key = k, .prog = 0, .inputs = &.{}, .samplers = [_]shader.SamplerKind{.none} ** 16, .vs_const_count = 0, .ps_const_count = 0, .loc_vs_c = -1, .loc_ps_c = -1, .loc_half = -1 };
++    var p: Program = .{ .vs = vs, .ps = null, .fixed_key = k, .prog = 0, .inputs = &.{}, .samplers = [_]shader.SamplerKind{.none} ** 16, .vs_const_count = 0, .ps_const_count = 0, .loc_vs_c = -1, .loc_ps_c = -1, .loc_half = -1 };
+     var vsb: std.ArrayList(u8) = .empty;
+     defer vsb.deinit(alloc);
+@@ -1502,5 +1502,25 @@
+     w(&vsb, "}}\n", .{});
+ 
+-    w(&psb, "#version 130\nuniform vec4 tfactor;\nvarying vec4 v_col0;\nvarying vec4 v_col1;\n", .{});
++    var translated: ?shader.Translated = null;
++    defer if (translated) |*value| value.deinit(alloc);
++    if (vs) |custom| {
++        const varyings = [_]shader.Usage{
++            .{ .usage = 10, .index = 0 }, .{ .usage = 10, .index = 1 },
++            .{ .usage = 5, .index = 0 }, .{ .usage = 5, .index = 1 },
++            .{ .usage = 5, .index = 2 }, .{ .usage = 5, .index = 3 },
++            .{ .usage = 5, .index = 4 }, .{ .usage = 5, .index = 5 },
++            .{ .usage = 5, .index = 6 }, .{ .usage = 5, .index = 7 },
++        };
++        translated = shader.translate(alloc, custom.tokens, &varyings) catch |err| {
++            std.debug.print("[WINS:D3D9:GL] mixed vertex shader not translated: {s} {s}\n", .{ @errorName(err), shader.last_error });
++            return p;
++        };
++    }
++    w(&psb, "#version 130\n", .{});
++    if (vs != null) {
++        w(&psb, "#define v_col0 var_10_0\n#define v_col1 var_10_1\n", .{});
++        for (0..8) |i| w(&psb, "#define v_tc{d} var_5_{d}\n", .{ i, i });
++    }
++    w(&psb, "uniform vec4 tfactor;\nvarying vec4 v_col0;\nvarying vec4 v_col1;\n", .{});
+     for (0..8) |i| {
+         const stype: []const u8 = switch (k.sampler_kinds[i]) {
+@@ -1566,5 +1586,6 @@
+     vsb.append(alloc, 0) catch return p;
+     psb.append(alloc, 0) catch return p;
+-    const gv = compile(0x8B31, vsb.items[0 .. vsb.items.len - 1 :0], "fixed-function vertex");
++    const vertex_source = if (translated) |value| value.glsl else vsb.items[0 .. vsb.items.len - 1 :0];
++    const gv = compile(0x8B31, vertex_source, "mixed/fixed vertex");
+     if (gv == 0) return p;
+     const gp = compile(0x8B30, psb.items[0 .. psb.items.len - 1 :0], "fixed-function pixel");
+@@ -1573,12 +1594,19 @@
+     gl.glAttachShader(prog, gv);
+     gl.glAttachShader(prog, gp);
+-    gl.glBindAttribLocation(prog, 0, "a_pos");
+-    if (k.has_normal) gl.glBindAttribLocation(prog, 1, "a_norm");
+-    gl.glBindAttribLocation(prog, 2, "a_col0");
+-    gl.glBindAttribLocation(prog, 3, "a_col1");
+     var name_buf: [16]u8 = undefined;
+-    for (0..8) |i| {
+-        const name = std.fmt.bufPrintZ(&name_buf, "a_tc{d}", .{i}) catch continue;
+-        gl.glBindAttribLocation(prog, @intCast(4 + i), name.ptr);
++    if (translated) |value| {
++        for (value.inputs) |input| {
++            const name = std.fmt.bufPrintZ(&name_buf, "v{d}", .{input.reg}) catch continue;
++            gl.glBindAttribLocation(prog, input.reg, name.ptr);
++        }
++    } else {
++        gl.glBindAttribLocation(prog, 0, "a_pos");
++        if (k.has_normal) gl.glBindAttribLocation(prog, 1, "a_norm");
++        gl.glBindAttribLocation(prog, 2, "a_col0");
++        gl.glBindAttribLocation(prog, 3, "a_col1");
++        for (0..8) |i| {
++            const name = std.fmt.bufPrintZ(&name_buf, "a_tc{d}", .{i}) catch continue;
++            gl.glBindAttribLocation(prog, @intCast(4 + i), name.ptr);
++        }
+     }
+     gl.glLinkProgram(prog);
+@@ -1598,13 +1626,19 @@
+         if (loc >= 0) gl.glUniform1i(loc, @intCast(i));
+     }
+-    var inputs: std.ArrayList(shader.Input) = .empty;
+-    inputs.append(alloc, .{ .reg = 0, .usage = if (k.pretransformed) 9 else 0, .index = 0 }) catch {};
+-    if (k.has_normal) inputs.append(alloc, .{ .reg = 1, .usage = 3, .index = 0 }) catch {};
+-    if (k.has_color0) inputs.append(alloc, .{ .reg = 2, .usage = 10, .index = 0 }) catch {};
+-    if (k.has_color1) inputs.append(alloc, .{ .reg = 3, .usage = 10, .index = 1 }) catch {};
+-    for (0..8) |i| {
+-        if (k.tex_coords & (@as(u8, 1) << @intCast(i)) != 0) inputs.append(alloc, .{ .reg = @intCast(4 + i), .usage = 5, .index = @intCast(i) }) catch {};
++    if (translated) |value| {
++        p.inputs = alloc.dupe(shader.Input, value.inputs) catch &.{};
++        p.vs_const_count = value.const_count;
++        p.loc_vs_c = gl.glGetUniformLocation(prog, "vs_c");
++    } else {
++        var inputs: std.ArrayList(shader.Input) = .empty;
++        inputs.append(alloc, .{ .reg = 0, .usage = if (k.pretransformed) 9 else 0, .index = 0 }) catch {};
++        if (k.has_normal) inputs.append(alloc, .{ .reg = 1, .usage = 3, .index = 0 }) catch {};
++        if (k.has_color0) inputs.append(alloc, .{ .reg = 2, .usage = 10, .index = 0 }) catch {};
++        if (k.has_color1) inputs.append(alloc, .{ .reg = 3, .usage = 10, .index = 1 }) catch {};
++        for (0..8) |i| {
++            if (k.tex_coords & (@as(u8, 1) << @intCast(i)) != 0) inputs.append(alloc, .{ .reg = @intCast(4 + i), .usage = 5, .index = @intCast(i) }) catch {};
++        }
++        p.inputs = inputs.toOwnedSlice(alloc) catch &.{};
+     }
+-    p.inputs = inputs.toOwnedSlice(alloc) catch &.{};
+     p.prog = prog;
+     p.loc_wvp = gl.glGetUniformLocation(prog, "wvp");
+@@ -1636,12 +1670,12 @@
+ }
+ 
+-fn fixedProgramFor(dev: *const Device, elements: []const d3d.D3DVERTEXELEMENT9) ?*const Program {
++fn fixedProgramFor(dev: *const Device, elements: []const d3d.D3DVERTEXELEMENT9, vs: ?*const d3d.WinsShader9) ?*const Program {
+     const k = fixedKey(dev, elements);
+     for (g_programs.items) |*p| {
+         if (p.fixed_key) |pk| {
+-            if (std.meta.eql(pk, k)) return if (p.prog != 0) p else null;
++            if (p.vs == vs and std.meta.eql(pk, k)) return if (p.prog != 0) p else null;
+         }
+     }
+-    g_programs.append(alloc, buildFixed(k)) catch return null;
++    g_programs.append(alloc, buildFixed(k, vs)) catch return null;
+     const p = &g_programs.items[g_programs.items.len - 1];
+     return if (p.prog != 0) p else null;

@@ -1,0 +1,88 @@
+--- a/native/winrun_extra_dlls.zig
++++ b/native/winrun_extra_dlls.zig
+@@ -211,4 +211,5 @@
+ var reg_lock = std.atomic.Value(u32).init(0);
+ var reg_loaded = false;
++var reg_dirty = false;
+ var reg_handles: [256]RegHandleEntry = [_]RegHandleEntry{.{}} ** 256;
+ var reg_values: std.ArrayListUnmanaged(RegValueEntry) = .empty;
+@@ -309,5 +310,5 @@
+     const bytes = tmp[0..@intCast(n_isize)];
+     var off: usize = 0;
+-    while (off + 12 <= bytes.len) {
++    while (off + 16 <= bytes.len) {
+         const klen = std.mem.readInt(u32, bytes[off..][0..4], .little);
+         const nlen = std.mem.readInt(u32, bytes[off + 4 ..][0..4], .little);
+@@ -327,9 +328,10 @@
+
+ fn regPersist() void {
++    if (!reg_dirty) return;
+     var pbuf: [512]u8 = undefined;
+     const fpath = regFilePath(&pbuf) orelse return;
+-    const fd = linux.open(fpath.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+-    if (@as(isize, @bitCast(fd)) < 0) return;
+-    defer _ = linux.close(@intCast(fd));
++    const allocator = std.heap.page_allocator;
++    var contents: std.ArrayList(u8) = .empty;
++    defer contents.deinit(allocator);
+     for (reg_values.items) |e| {
+         var hdr: [16]u8 = undefined;
+@@ -338,9 +340,29 @@
+         std.mem.writeInt(u32, hdr[8..12], e.reg_type, .little);
+         std.mem.writeInt(u32, hdr[12..16], @intCast(e.data.len), .little);
+-        _ = linux.write(@intCast(fd), &hdr, 16);
+-        _ = linux.write(@intCast(fd), e.key_path.ptr, e.key_path.len);
+-        _ = linux.write(@intCast(fd), e.name.ptr, e.name.len);
+-        _ = linux.write(@intCast(fd), e.data.ptr, e.data.len);
+-    }
++        contents.appendSlice(allocator, &hdr) catch return;
++        contents.appendSlice(allocator, e.key_path) catch return;
++        contents.appendSlice(allocator, e.name) catch return;
++        contents.appendSlice(allocator, e.data) catch return;
++    }
++
++    // Publish a complete snapshot only after all bytes have been written.
++    var tmp_buf: [544]u8 = undefined;
++    const tmp = std.fmt.bufPrintZ(&tmp_buf, "{s}.tmp-{d}", .{ fpath, linux.getpid() }) catch return;
++    const opened = linux.open(tmp.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, 0o600);
++    if (linux.errno(opened) != .SUCCESS) return;
++    const fd: i32 = @intCast(opened);
++    defer _ = linux.unlink(tmp.ptr);
++    defer _ = linux.close(fd);
++
++    var offset: usize = 0;
++    while (offset < contents.items.len) {
++        const pending = contents.items[offset..];
++        const count = linux.write(fd, pending.ptr, pending.len);
++        const err = linux.errno(count);
++        if (err == .INTR) continue;
++        if (err != .SUCCESS or count == 0) return;
++        offset += count;
++    }
++    if (linux.errno(linux.renameat(linux.AT.FDCWD, tmp.ptr, linux.AT.FDCWD, fpath.ptr)) == .SUCCESS) reg_dirty = false;
+ }
+
+@@ -387,4 +409,11 @@
+     for (reg_values.items) |*e| {
+         if (std.mem.eql(u8, e.key_path, kpath) and std.mem.eql(u8, e.name, vname_lower)) {
++            if (e.reg_type == dwType and std.mem.eql(u8, e.data, copy)) {
++                a.free(copy);
++                a.free(kpath);
++                a.free(vname_lower);
++                regPersist();
++                return 0;
++            }
+             a.free(e.data);
+             e.reg_type = dwType;
+@@ -392,4 +421,5 @@
+             a.free(kpath);
+             a.free(vname_lower);
++            reg_dirty = true;
+             regPersist();
+             return 0;
+@@ -397,4 +427,5 @@
+     }
+     reg_values.append(a, .{ .key_path = kpath, .name = vname_lower, .reg_type = dwType, .data = copy }) catch return 14;
++    reg_dirty = true;
+     regPersist();
+     return 0;

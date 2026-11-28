@@ -51,7 +51,8 @@
             ${./native/wins-legend-resolution.patch} \
             ${./native/wins-thread-start-abi.patch} \
             ${./native/wins-fullscreen.patch} \
-            ${./native/wins-legend-persistence.patch}
+            ${./native/wins-legend-persistence.patch} \
+            ${./native/wins-registry-fast-write.patch}
           runHook postPatch
         '';
 

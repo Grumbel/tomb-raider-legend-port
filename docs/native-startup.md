@@ -97,7 +97,8 @@ for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com
   reg-enum-value module-filename legacy-steam-dll paint-callback \
   additional-swapchain monitor-startup pointer-startup tr7-resource-code \
   mixed-vertex-texturing swapchain-profile render-profile render-affinity \
-  legend-resolution thread-start-abi fullscreen legend-persistence
+  legend-resolution thread-start-abi fullscreen legend-persistence \
+  registry-fast-write
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

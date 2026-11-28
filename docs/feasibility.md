@@ -8,7 +8,73 @@ compatibility runtime or replacements at several engine boundaries. The
 lowest-cost prototype uses Wine as a reference and tests one Linux-backed
 engine service before committing to a standalone loader.
 
-## Installed executable
+## Steam reference build
+
+Use the Steam installation at
+`~/games/SteamLibrary/steamapps/common/Tomb Raider Legend/` for development.
+The installed manifest identifies App ID 7000, build 251820, with depots
+7001 through 7005 and English selected. Steam's install script sets version
+258 (`0x102`) and the full-install flag. The older Wine prefix also records
+`0x102`, identifies the installation as Legend 1.2, and selects English.
+The older directory has multilingual manuals and a retail-style uninstaller.
+Those files and registry values do not establish the original media or its
+region. [Steam store listing](https://store.steampowered.com/app/7000/Tomb_Raider_Legend/)
+
+| Executable | SHA-256 | Entry RVA |
+| --- | --- | --- |
+| Steam | `a1ed2cd21b03764935f3a12f9be89b6ff3d0d5d2849caefe2e15282ca0b2731e` | `0x01175000` |
+| Older Wine installation | `561622f44955e63f721ae07d9caff1fa6a79fe645e785cbf4bea0b96e2fa393e` | `0x00ae7488` |
+
+Both executables are fixed-base i386 PE files at `0x00400000` with the same
+PE timestamp and static imports. The Steam file differs in 27 header bytes
+within the original file length and appends a 4 KiB executable `.bind`
+section containing its entry point. The five original sections, including
+`.text` and `.rsrc`, are byte-identical and have the same virtual addresses.
+Treat the Steam launch path separately from the shared engine code. A direct
+Wine launch of the staged Steam executable produced **Failed to find Steam**.
+Launching App ID 7000 through the Steam client with Proton Experimental
+(prefix version 11.0-100) reached the rendering setup dialog, the legal
+screen, and the main menu with the default settings and Next Generation
+Content disabled. The menu displayed `1.2 May 18 2006`. The game also
+rendered the display options screen and then the window closed before a
+level could be verified on the first run. On a second launch,
+`/proc` showed the executable mapped at `0x00400000`, the shipped
+Bink DLL, Proton's XInput and DirectSound DLLs, and the prefix's
+DXVK D3D9 DLL. The process had five of Steam's Bigfile segments
+open for reading. Audio output and the live ModLoader hook remain
+unverified.
+
+Steam ships a `tr7.pdb` with useful names such as
+`cdc::PCDeviceManager::AddDeviceResource`. Its GUID and age
+(`671933ED-A016-447B-99A3-9AF6EB2A3002`, 6) differ from the executable's
+CodeView record (`F51BCF45-7BB2-43BF-ACD1-564A03C6255E`, 1).
+Use its names for research and verify locations independently.
+
+The copies share identical `binkw32.dll`, `title.bik` and `death.bik`.
+All 51 numbered Bigfile segments differ. Segments 000–049 have the same
+lengths and different SHA-256 hashes. The Steam segment 050 is 2,048 bytes
+shorter. Keep each installation's archive set together. Steam adds
+`nvidia.bik`, `testapp.exe`, the PDB, and the install script. The older
+directory has loose asset files and debug listings absent from Steam.
+
+The TR7 ModLoader archive initializer at `0x0045c670` reads the disk
+filesystem pointer at `0x010e58c0`, stores the active filesystem pointer
+at `0x010e58bc`, and tries to open `BIGFILE.DAT`. I verified the relevant
+instructions in the Steam executable with `objdump`. Both rendering
+signatures from the older copy also match at the same addresses.
+The build check for instrumenting the archive initializer is:
+
+```sh
+steam_game="$HOME/games/SteamLibrary/steamapps/common/Tomb Raider Legend"
+python3 tools/check-steam-build.py "$steam_game/trl.exe"
+```
+
+The first replacement should intercept one loose-file lookup through this
+filesystem interface, serve it from a Linux backend, and use the existing
+archive filesystem for misses. Keep the callback and request behavior until
+the live Proton trace establishes what the caller expects.
+
+## Older executable
 
 I inspected `~/games/TombRaiderLegend/drive_c/Program Files/Tomb Raider - Legend/`
 with `file`, `sha256sum`, `objdump -p`, `objdump -h` and `strings -a`.
@@ -130,9 +196,9 @@ classic Tomb Raider engines.
 
 ## Prototype decision
 
-1. Establish a repeatable Wine baseline on this fingerprint. Capture
+1. Extend the Steam/Proton baseline on build 251820 into Bolivia. Capture
    DLL and symbol resolution and the order of platform initialization
-   through the menu and entry into Bolivia, starting with Next Generation
+   during startup and level streaming, starting with Next Generation
    Content disabled. Record whether rendering, input, audio, movies and
    save/load work, then repeat with Next Generation Content enabled.
 2. Use the mod's filesystem seam for a small substitution. Keep the

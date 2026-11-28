@@ -1,0 +1,53 @@
+--- a/native/winrun_threads.zig
++++ b/native/winrun_threads.zig
+@@ -924,4 +924,19 @@
+ }
+
++/// On i386 some games pass a cdecl routine to CreateThread. Restore the
++/// host stack explicitly so either cdecl or stdcall can return safely.
++fn callStartX86() callconv(.naked) void {
++    asm volatile (
++        \\ pushl %ebp
++        \\ movl %esp, %ebp
++        \\ andl $-16, %esp
++        \\ subl $12, %esp
++        \\ pushl 12(%ebp)
++        \\ call *8(%ebp)
++        \\ leave
++        \\ ret
++    );
++}
++
+ fn trampoline(arg: ?*anyopaque) callconv(.c) ?*anyopaque {
+     const o: *Object = @ptrCast(@alignCast(arg.?));
+@@ -938,5 +953,8 @@
+     unlock();
+     if (comptime @import("builtin").link_libc) if (std.c.getenv("WINS_TRACE") != null) std.debug.print("[WINS:thread] tid={d} start=0x{x} param=0x{x}\n", .{ tidNow(), @intFromPtr(o.start.?), @intFromPtr(o.param) });
+-    const code = o.start.?(o.param);
++    const code = if (@import("builtin").cpu.arch == .x86) blk: {
++        const call_start: *const fn (StartFn, ?*anyopaque) callconv(.c) u32 = @ptrCast(&callStartX86);
++        break :blk call_start(o.start.?, o.param);
++    } else o.start.?(o.param);
+     finish(o, code);
+     return null;
+@@ -1444,3 +1462,20 @@
+     _ = exitCurrentThread(7);
+     return 1; // not reached
++}
++
++fn cdeclThreadStart(param: ?*anyopaque) callconv(.c) u32 {
++    const word: *const u32 = @ptrCast(@alignCast(param.?));
++    return word.*;
++}
++
++test "CreateThread accepts an i386 cdecl start routine" {
++    if (@import("builtin").cpu.arch != .x86) return error.SkipZigTest;
++    var expected: u32 = 37;
++    const th = createThread(0, @ptrCast(&cdeclThreadStart), &expected, 0, null);
++    try testing.expect(th != 0);
++    defer _ = closeHandle(th);
++    try testing.expectEqual(@as(?u32, WAIT_OBJECT_0), waitOne(th, 5000));
++    var code: u32 = 0;
++    try testing.expectEqual(@as(?bool, true), getExitCode(th, &code));
++    try testing.expectEqual(expected, code);
+ }

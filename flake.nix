@@ -48,7 +48,8 @@
             ${./native/wins-swapchain-profile.patch} \
             ${./native/wins-render-profile.patch} \
             ${./native/wins-render-affinity.patch} \
-            ${./native/wins-legend-resolution.patch}
+            ${./native/wins-legend-resolution.patch} \
+            ${./native/wins-thread-start-abi.patch}
           runHook postPatch
         '';
 

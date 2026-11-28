@@ -26,6 +26,9 @@ Look for `[WINS:GL]` to identify the active 32-bit OpenGL renderer and
 `[WINS:D3D9:prof]` for FPS and render-thread timings. The profiler
 reports after each 120-frame window following a 120-frame warm-up.
 Leave the game in each scene long enough to collect a full window.
+The entire draw-job time includes the draw stages listed separately.
+Draw handoff is the time the caller spent in the synchronous draw
+submission outside that job. Copies and queries have separate counters.
 
 Under Xvfb with llvmpipe, the startup sequence reported 114–133 FPS
 at 12 draws per frame. A menu sample reported 3.4 FPS at 1,398 draws
@@ -33,6 +36,21 @@ per frame. The measured render stages accounted for about 34 ms of
 the 291 ms frame, including 8 ms in presentation. These counters
 leave time in uninstrumented render jobs, render-thread handoff, and
 game code unattributed.
+
+On the Radeon RX 6700, a 2.8 FPS sample had 2,457 draws per frame and
+spent only 0.26 ms of its 360 ms frame presenting. Faster samples at
+51–58 FPS had 32–49 draws per frame. Presentation alone therefore cannot
+account for the slowdown.
+
+Legend pins its guest thread to CPU 0 before it creates the D3D9 device.
+The WINS render thread inherited that mask and shared the core with
+the guest for every synchronous draw. The loader now saves the Linux CPU
+mask at startup and restores it on the host render thread before it
+initializes OpenGL. This preserves any affinity restrictions applied
+when starting the launcher.
+In the headless test, the guest stayed on CPU 0 and the renderer regained
+CPUs 0–11. At roughly 2,460 draws per frame the menu reached 6 FPS,
+with about 8 ms in draw handoff and 99 ms in surface copies.
 
 ## Reproduce the main-menu run
 
@@ -52,7 +70,7 @@ cp "$legend_repo/native/pe32-dll.zig" native/tr7_pe32_dll.zig
 for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com \
   reg-enum-value module-filename legacy-steam-dll paint-callback \
   additional-swapchain monitor-startup pointer-startup tr7-resource-code \
-  mixed-vertex-texturing swapchain-profile
+  mixed-vertex-texturing swapchain-profile render-profile render-affinity
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

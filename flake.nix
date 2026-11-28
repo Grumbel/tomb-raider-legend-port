@@ -45,7 +45,9 @@
             ${./native/wins-pointer-startup.patch} \
             ${./native/wins-tr7-resource-code.patch} \
             ${./native/wins-mixed-vertex-texturing.patch} \
-            ${./native/wins-swapchain-profile.patch}
+            ${./native/wins-swapchain-profile.patch} \
+            ${./native/wins-render-profile.patch} \
+            ${./native/wins-render-affinity.patch}
           runHook postPatch
         '';
 

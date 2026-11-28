@@ -1,0 +1,30 @@
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -6657,4 +6657,5 @@
+
+ pub fn main(init: std.process.Init) !void {
++    host_pointer.captureHostAffinity();
+     // brk randomisation can place this process's own heap inside the guest
+     // image window (0x00400000..) before main even runs; the image's
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -296,4 +296,12 @@
+ var g_state = std.atomic.Value(u32).init(0);
+ var g_started = false;
++var g_host_affinity: ?linux.cpu_set_t = null;
++
++/// Capture the launcher's CPU mask before the PE can pin its guest threads.
++pub fn captureHostAffinity() void {
++    var mask: linux.cpu_set_t = undefined;
++    if (linux.sched_getaffinity(0, @sizeOf(linux.cpu_set_t), &mask) == 0)
++        g_host_affinity = mask;
++}
+
+ fn futexWait(word: *std.atomic.Value(u32), expect: u32) void {
+@@ -432,4 +440,6 @@
+
+ fn renderMain() void {
++    // This host worker inherits the creating guest thread's affinity.
++    if (g_host_affinity) |*mask| linux.sched_setaffinity(0, mask) catch {};
+     const ok = openSurface();
+     g_state.store(if (ok) 1 else 2, .release);

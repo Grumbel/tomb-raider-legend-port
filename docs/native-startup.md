@@ -26,6 +26,11 @@ The game defaults to 800×600. Use `--resolution WIDTHxHEIGHT` to set
 its windowed rendering resolution. The loader accepts widths from
 640 to 4096 and heights from 480 to 4096.
 
+Connect an SDL-compatible gamepad before running `nix run`. The flake
+includes the 32-bit SDL GameController library, which WINS exposes to
+Legend as an Xbox 360 controller through XInput. Look for
+`[WINS:XInput] controller 0 connected` in the startup log.
+
 To measure frame timing, run `WINS_D3D9_PROF=1 nix run 2>legend-profile.log`.
 Look for `[WINS:GL]` to identify the active 32-bit OpenGL renderer and
 `[WINS:D3D9:prof]` for FPS and render-thread timings. The profiler

@@ -67,7 +67,12 @@
           runHook preInstall
           install -Dm755 winrun32 "$out/bin/winrun32"
           patchelf --set-interpreter ${pkgs32.glibc}/lib/ld-linux.so.2 \
-            --set-rpath ${pkgs.lib.makeLibraryPath [ pkgs32.glibc pkgs32.libx11 pkgs32.libglvnd ]} \
+            --set-rpath ${pkgs.lib.makeLibraryPath [
+              pkgs32.glibc
+              pkgs32.libx11
+              pkgs32.libglvnd
+              pkgs32.SDL2
+            ]} \
             "$out/bin/winrun32"
           runHook postInstall
         '';

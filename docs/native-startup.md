@@ -230,3 +230,20 @@ the patches moved startup past the previous fault and through input
 initialization to the first cursor-position calls in the message loop.
 [SystemParametersInfoA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa)
 [MonitorFromWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromwindow)
+
+## Pointer input and embedded resource code
+
+Apply `native/wins-pointer-startup.patch` after the monitor patch.
+It connects `GetCursorPos` and `SetCursorPos` to the X11 root pointer
+through the render thread and passes relative synthetic motion to
+the existing input backend. An i386 PE probe moved and read the pointer,
+restored its position, and presented a frame under Xvfb.
+
+The game progressed through input polling to the introductory Bink
+calls and save-file lookup. The WINS decoder skipped the movies
+because its i386 FFmpeg libraries were unavailable. The subsequent
+fault was an instruction fetch from a non-executable mapping. The
+call at `0x004646d2` invokes an export from a PE resource loaded by
+the engine. TRLAU-menu-hook has a DEP fix for the same loader routine
+at `0x004642f0`, which identifies the next compatibility change.
+No main menu was captured.

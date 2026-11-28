@@ -1,0 +1,102 @@
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -5281,4 +5281,24 @@
+ }
+ 
++const host_pointer = @import("wins_gl.zig");
++
++fn GetCursorPos(result: ?*user32_mod.POINT) callconv(W) i32 {
++    const point = result orelse return 0;
++    const position = host_pointer.getPointer() orelse return 0;
++    point.* = .{ .x = position[0], .y = position[1] };
++    return 1;
++}
++
++fn SetCursorPos(x: i32, y: i32) callconv(W) i32 {
++    return @intFromBool(host_pointer.setPointer(x, y));
++}
++
++fn mouse_event(flags: u32, dx: i32, dy: i32, data: u32, extra: usize) callconv(W) void {
++    _ = data;
++    _ = extra;
++    // The legacy input pump only needs relative synthetic motion.
++    if (flags == 1) dinput_mod.mouseMove(dx, dy);
++}
++
+ fn LoadCursorA(hInstance: usize, lpCursorName: ?[*:0]const u8) callconv(W) usize {
+     _ = hInstance; _ = lpCursorName;
+@@ -6113,4 +6133,7 @@
+         if (std.mem.eql(u8, name, "MonitorFromWindow")) return @ptrCast(&MonitorFromWindow);
+         if (std.mem.eql(u8, name, "GetMonitorInfoA")) return @ptrCast(&GetMonitorInfoA);
++        if (std.mem.eql(u8, name, "GetCursorPos")) return @ptrCast(&GetCursorPos);
++        if (std.mem.eql(u8, name, "SetCursorPos")) return @ptrCast(&SetCursorPos);
++        if (std.mem.eql(u8, name, "mouse_event")) return @ptrCast(&mouse_event);
+         if (std.mem.eql(u8, name, "FillRect")) return @ptrCast(&FillRect);
+         if (std.mem.eql(u8, name, "DialogBoxParamW") and getenv("WINS_TR7_USE_DEFAULTS") != null)
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -38,4 +38,5 @@
+     XPending: *const fn (?*anyopaque) callconv(.c) c_int,
+     XNextEvent: *const fn (?*anyopaque, *XEvent) callconv(.c) c_int,
++    XQueryPointer: *const fn (?*anyopaque, c_ulong, *c_ulong, *c_ulong, *c_int, *c_int, *c_int, *c_int, *c_uint) callconv(.c) c_int,
+     XWarpPointer: *const fn (?*anyopaque, c_ulong, c_ulong, c_int, c_int, c_uint, c_uint, c_int, c_int) callconv(.c) c_int,
+     XCreateBitmapFromData: *const fn (?*anyopaque, c_ulong, [*]const u8, c_uint, c_uint) callconv(.c) c_ulong,
+@@ -502,4 +503,49 @@
+ }
+ 
++const PointerJob = struct {
++    x: i32,
++    y: i32,
++    move: bool,
++    ok: bool = false,
++};
++
++fn pointerJob(raw: ?*anyopaque) void {
++    const job: *PointerJob = @ptrCast(@alignCast(raw.?));
++    const root = xlib.XRootWindow(g_display, xlib.XDefaultScreen(g_display));
++    var root_return: c_ulong = undefined;
++    var child: c_ulong = undefined;
++    var x: c_int = undefined;
++    var y: c_int = undefined;
++    var window_x: c_int = undefined;
++    var window_y: c_int = undefined;
++    var mask: c_uint = undefined;
++    if (xlib.XQueryPointer(g_display, root, &root_return, &child, &x, &y, &window_x, &window_y, &mask) == 0) return;
++    if (job.move) {
++        if (x != job.x or y != job.y) {
++            _ = xlib.XWarpPointer(g_display, 0, root, 0, 0, 0, 0, job.x, job.y);
++            _ = xlib.XFlush(g_display);
++            g_have_last = false;
++        }
++    } else {
++        job.x = x;
++        job.y = y;
++    }
++    job.ok = true;
++}
++
++pub fn getPointer() ?[2]i32 {
++    if (g_state.load(.acquire) != 1) return null;
++    var job: PointerJob = .{ .x = 0, .y = 0, .move = false };
++    run(&pointerJob, &job);
++    return if (job.ok) .{ job.x, job.y } else null;
++}
++
++pub fn setPointer(x: i32, y: i32) bool {
++    if (g_state.load(.acquire) != 1) return false;
++    var job: PointerJob = .{ .x = x, .y = y, .move = true };
++    run(&pointerJob, &job);
++    return job.ok;
++}
++
+ var g_last_x: c_int = 0;
+ var g_last_y: c_int = 0;
+--- a/native/wins_user32.zig
++++ b/native/wins_user32.zig
+@@ -218,5 +218,5 @@
+ 
+ pub const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+-const POINT = extern struct { x: i32, y: i32 };
++pub const POINT = extern struct { x: i32, y: i32 };
+ 
+ pub const MSG = extern struct {

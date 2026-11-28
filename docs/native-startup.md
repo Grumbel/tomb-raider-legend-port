@@ -13,6 +13,7 @@ On x86-64 Linux with flakes enabled and an X11 or XWayland session:
 nix build
 nix run
 nix run . -- --resolution 1920x1080
+nix run . -- --fullscreen --resolution 1920x1080
 nix run . -- "/path/to/Tomb Raider - Legend"
 ```
 
@@ -23,8 +24,12 @@ Game files are supplied at runtime. The Nix store contains the launcher
 and native loader. Use `nix build .#winrun32` for the loader alone.
 
 The game defaults to 800×600. Use `--resolution WIDTHxHEIGHT` to set
-its windowed rendering resolution. The loader accepts widths from
+its rendering resolution. The loader accepts widths from
 640 to 4096 and heights from 480 to 4096.
+
+`--fullscreen` asks the X11 window manager to cover a monitor at its
+current display mode. The game scales to fit and keeps its aspect ratio.
+Use `--resolution` with `--fullscreen` to change the internal render size.
 
 Connect an SDL-compatible gamepad before running `nix run`. The flake
 includes the 32-bit SDL GameController library, which WINS exposes to
@@ -85,7 +90,7 @@ for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com
   reg-enum-value module-filename legacy-steam-dll paint-callback \
   additional-swapchain monitor-startup pointer-startup tr7-resource-code \
   mixed-vertex-texturing swapchain-profile render-profile render-affinity \
-  legend-resolution thread-start-abi
+  legend-resolution thread-start-abi fullscreen
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

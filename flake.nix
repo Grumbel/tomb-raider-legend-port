@@ -49,7 +49,8 @@
             ${./native/wins-render-profile.patch} \
             ${./native/wins-render-affinity.patch} \
             ${./native/wins-legend-resolution.patch} \
-            ${./native/wins-thread-start-abi.patch}
+            ${./native/wins-thread-start-abi.patch} \
+            ${./native/wins-fullscreen.patch}
           runHook postPatch
         '';
 
@@ -84,20 +85,31 @@
         name = "tomb-raider-legend";
         runtimeInputs = [ pkgs.coreutils ];
         text = ''
-          usage='Usage: tomb-raider-legend [--resolution WIDTHxHEIGHT] [GAME_DIRECTORY]'
-          if [[ "''${1:-}" == --help ]]; then
-            printf '%s\n' "$usage"
-            printf 'Run the older Tomb Raider: Legend 1.2 installation in X11.\n'
-            exit 0
-          fi
-          if [[ "''${1:-}" == --resolution ]]; then
-            if (( $# < 2 )); then
-              printf '%s\n' "$usage" >&2
-              exit 2
-            fi
-            export WINS_TR7_RESOLUTION="$2"
-            shift 2
-          fi
+          usage='Usage: tomb-raider-legend [--fullscreen] [--resolution WIDTHxHEIGHT] [GAME_DIRECTORY]'
+          while (( $# )); do
+            case "$1" in
+              --help)
+                printf '%s\n' "$usage"
+                printf 'Run the older Tomb Raider: Legend 1.2 installation in X11.\n'
+                exit 0
+                ;;
+              --fullscreen)
+                export WINS_FULLSCREEN=1
+                shift
+                ;;
+              --resolution)
+                if (( $# < 2 )); then
+                  printf '%s\n' "$usage" >&2
+                  exit 2
+                fi
+                export WINS_TR7_RESOLUTION="$2"
+                shift 2
+                ;;
+              --) shift; break ;;
+              -*) printf '%s\n' "$usage" >&2; exit 2 ;;
+              *) break ;;
+            esac
+          done
           if (( $# > 1 )); then
             printf '%s\n' "$usage" >&2
             exit 2

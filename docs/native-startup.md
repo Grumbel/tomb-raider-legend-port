@@ -77,3 +77,32 @@ of the bounded run issuing reads at EOF. Disassembly shows the archive
 reader passing a real `OVERLAPPED` structure to `ReadFile`. The loader
 ignores that argument and never records a byte count for
 `GetOverlappedResult`, which is the next native I/O boundary to test.
+
+## Archive startup
+
+Apply `native/wins-overlapped-read.patch` to the same WINS checkout.
+The i386 `ReadFile` shim now completes overlapped file reads inline
+using the requested byte offset and records the status and byte count
+for `GetOverlappedResult`. Its non-overlapped path still uses the file
+cursor. [ReadFile API](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
+
+The freestanding PE regression probe failed on the registry-only
+loader (exit 2) and passed with the read patch (exit 0). It checks
+the bytes, completed count, unchanged file cursor, and EOF. Build
+and run it from this project with the rebuilt WINS loader:
+
+```sh
+probe_dir=$(mktemp -d)
+i686-w64-mingw32-gcc -nostdlib -fno-stack-protector -Wl,--entry,_probe@0 \
+  native/overlapped-probe.c -lkernel32 -o "$probe_dir/overlapped-probe.exe"
+printf ABCDEF > "$probe_dir/overlapped-fixture.bin"
+/path/to/winrun32 --run "$probe_dir/overlapped-probe.exe"
+```
+
+The older control then opened all 51 Bigfile segments and called
+`Direct3DCreate9`, enumerated an adapter and display mode, and reached
+the rendering setup path. WINS reported a null adapter monitor and
+the process faulted. The setup code calls the unresolved
+`DialogBoxParamW` import at `0x00efd208`. Monitor and dialog behavior
+remain to be implemented or traced. A window or menu has yet to be
+verified with the Wine-free loader.

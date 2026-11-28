@@ -151,3 +151,27 @@ It called `LoadLibraryExA` for `Steam.dll`, then requested
 WINS bridge exposes newer Steam client interfaces. It does not yet
 provide the legacy exports requested by this executable. The local
 Steam client ships a PE32 `legacycompat/Steam.dll` containing all three.
+
+## Loading Valve's legacy Steam DLL
+
+Copy `native/pe32-dll.zig` from this repository into the WINS checkout
+as `native/tr7_pe32_dll.zig`, then apply
+`native/wins-legacy-steam-dll.patch` after the module-filename patch.
+Set `WINS_LEGACY_STEAM_DLL` to the installed client's
+`legacycompat/Steam.dll` when running a staged game. For an existing
+request on disk, WINS can also use the requested path directly.
+
+The loader reserves the DLL's preferred base without replacing existing
+mappings. It copies the image, binds imports using the i386 Win32
+resolver, runs process attach, and exposes named exports. The current
+implementation is scoped to one process-lifetime Steam DLL with no TLS,
+preferred-base mapping, and no forwarded exports. It refuses to run
+DLL code while any imports are unresolved.
+
+An i386 PE fixture verified process attach, an imported kernel call,
+a named export returning the expected value, and a missing-export
+lookup. The unmodified Steam game reached the DLL loader when pointed at
+Valve's installed file. That file has 166 imports. WINS resolved 150
+after adding the ANSI registry-key shim, leaving 16 across KERNEL32,
+USER32, and PSAPI. The native loader rejected the incomplete binding
+before invoking Valve's code. Steam-backed game startup remains open.

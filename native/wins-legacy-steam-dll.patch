@@ -1,0 +1,93 @@
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -3467,4 +3467,53 @@
+ }
+ 
++const legacy_dll = @import("tr7_pe32_dll.zig");
++var legacy_steam: ?legacy_dll.Image = null;
++
++fn resolveDllImport(dll: []const u8, symbol: []const u8, ordinal: ?u16) ?*const anyopaque {
++    if (ordinal) |number| return resolveImport(dll, ordinals_mod.getOrdinalName(dll, number) orelse return null);
++    return resolveImport(dll, symbol);
++}
++
++fn loadLegacySteam(request: [*:0]const u8) usize {
++    if (legacy_steam) |image| return @intFromPtr(image.bytes.ptr);
++    var path_buffer: [512]u8 = undefined;
++    const path = if (getenv("WINS_LEGACY_STEAM_DLL")) |configured|
++        std.mem.sliceTo(configured, 0)
++    else
++        winNormPathZ(request, &path_buffer) orelse return 0;
++    const allocator = std.heap.page_allocator;
++    const file = std.Io.Dir.cwd().readFileAlloc(g_io, path, allocator, .limited(64 * 1024 * 1024)) catch |err| {
++        if (err == error.FileNotFound) {
++            g_last_error = 126;
++            return 0;
++        }
++        std.debug.print("[WINS:Steam DLL] {s}: {s}\n", .{ path, @errorName(err) });
++        g_last_error = 126;
++        return 0;
++    };
++    defer allocator.free(file);
++    const image = legacy_dll.map(file, resolveDllImport) catch |err| {
++        std.debug.print("[WINS:Steam DLL] {s}: {s}\n", .{ path, @errorName(err) });
++        g_last_error = 126;
++        return 0;
++    };
++
++    // Publish the image before process attach so that its own code can resolve
++    // an export. A failed attach removes the mapping.
++    const handle = @intFromPtr(image.bytes.ptr);
++    legacy_steam = image;
++    if (image.entry != 0) {
++        const attach: *const fn (usize, u32, usize) callconv(W) i32 = @ptrFromInt(handle + image.entry);
++        if (attach(handle, 1, 0) == 0) {
++            legacy_steam = null;
++            image.deinit();
++            g_last_error = 1114;
++            return 0;
++        }
++    }
++    std.debug.print("[WINS:Steam DLL] Loaded {s} at 0x{x}\n", .{ path, handle });
++    return handle;
++}
++
+ // Dynamic Module Shims
+ fn LoadLibraryA(lpLibFileName: ?[*:0]const u8) callconv(W) usize {
+@@ -3472,4 +3521,6 @@
+         const slice = std.mem.sliceTo(name, 0);
+         std.debug.print("[WINS:Kernel32] LoadLibraryA(\"{s}\")\n", .{slice});
++        const leaf = if (std.mem.lastIndexOfAny(u8, slice, "/\\")) |index| slice[index + 1 ..] else slice;
++        if (std.ascii.eqlIgnoreCase(leaf, "Steam.dll")) return loadLegacySteam(name);
+         if (std.ascii.eqlIgnoreCase(slice, "kernel32") or std.ascii.eqlIgnoreCase(slice, "kernel32.dll")) return 0x7C800000;
+         if (std.ascii.eqlIgnoreCase(slice, "user32") or std.ascii.eqlIgnoreCase(slice, "user32.dll")) return 0x77E00000;
+@@ -6235,4 +6286,12 @@
+         const slice = std.mem.sliceTo(name, 0);
+ 
++        if (legacy_steam) |image| {
++            if (hModule == @intFromPtr(image.bytes.ptr)) {
++                const result = image.find(slice) catch null;
++                if (result == null) g_last_error = 127;
++                return result;
++            }
++        }
++
+         // steamclient.dll exports CreateInterface — handle before generic search
+         if (std.mem.eql(u8, slice, "CreateInterface")) {
+--- a/native/winrun_extra_dlls.zig
++++ b/native/winrun_extra_dlls.zig
+@@ -413,4 +413,8 @@
+ }
+ 
++fn RegOpenKeyA(hKey: usize, subKey: ?[*:0]const u8, result: ?*usize) callconv(W) i32 {
++    return RegOpenKeyExA(hKey, subKey, 0, 0x20019, result); // KEY_READ
++}
++
+ fn RegOpenKeyW(hKey: usize, lpSubKey: ?[*:0]const u16, phkResult: ?*usize) callconv(W) i32 {
+     const key_read = 0x20019;
+@@ -852,4 +856,5 @@
+     if (std.mem.eql(u8, name, "RegOpenKeyExW")) return @intFromPtr(&RegOpenKeyExW);
+     if (std.mem.eql(u8, name, "RegOpenKeyW")) return @intFromPtr(&RegOpenKeyW);
++    if (std.mem.eql(u8, name, "RegOpenKeyA")) return @intFromPtr(&RegOpenKeyA);
+     if (std.mem.eql(u8, name, "RegEnumValueA")) return @intFromPtr(&RegEnumValueA);
+     if (std.mem.eql(u8, name, "RegOpenKeyExA")) return @intFromPtr(&RegOpenKeyExA);

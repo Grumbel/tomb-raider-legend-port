@@ -71,6 +71,7 @@
               pkgs32.glibc
               pkgs32.libx11
               pkgs32.libglvnd
+              pkgs32.libpulseaudio
               pkgs32.SDL2
             ]} \
             "$out/bin/winrun32"

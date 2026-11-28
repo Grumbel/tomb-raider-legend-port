@@ -31,6 +31,10 @@ includes the 32-bit SDL GameController library, which WINS exposes to
 Legend as an Xbox 360 controller through XInput. Look for
 `[WINS:XInput] controller 0 connected` in the startup log.
 
+DirectSound audio uses the default PulseAudio output or PipeWire's
+PulseAudio-compatible output. The flake supplies the 32-bit client
+library. Set `WINS_AUDIO=0` to disable audio on a headless run.
+
 To measure frame timing, run `WINS_D3D9_PROF=1 nix run 2>legend-profile.log`.
 Look for `[WINS:GL]` to identify the active 32-bit OpenGL renderer and
 `[WINS:D3D9:prof]` for FPS and render-thread timings. The profiler

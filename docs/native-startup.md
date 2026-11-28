@@ -247,3 +247,16 @@ call at `0x004646d2` invokes an export from a PE resource loaded by
 the engine. TRLAU-menu-hook has a DEP fix for the same loader routine
 at `0x004642f0`, which identifies the next compatibility change.
 No main menu was captured.
+
+Apply `native/wins-tr7-resource-code.patch` after the pointer patch.
+For the exact older executable fingerprint, it redirects two calls
+through the original embedded PE parser, then enables execution for
+the pages covering sections marked as code. These pages stay writable
+because the guest relocator still updates them in place. The executable
+on disk is unchanged.
+
+The older game survived the former instruction-fetch fault and issued
+additional D3D9 draws after loading the embedded resources. In the
+captured run, the native window resized to 640×480 and presented black
+frames. The GL trace reported an unsupported pixel shader 1.1 and a
+fixed-function vertex path paired with a pixel shader.

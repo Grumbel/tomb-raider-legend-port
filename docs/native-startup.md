@@ -189,3 +189,27 @@ The D3D9 trace showed an unsupported `CreateAdditionalSwapChain`
 call. Disassembly confirms that the engine checks the error and
 requires a back buffer from the additional chain on success. A
 rendered game frame or main menu has yet to be verified.
+
+## Additional swap chain
+
+Apply `native/wins-additional-swapchain.patch` and rebuild WINS. It
+implements the single-buffer, windowed, non-multisampled swap chain
+needed by Legend on the existing OpenGL host. Its presentation path
+blits the chain's own back buffer to X11.
+
+An i386 PE regression probe created an additional 480×320 swap chain,
+verified its back buffer, cleared it, and presented successfully under
+Xvfb without Wine. Build the probe with:
+
+```sh
+probe_dir=$(mktemp -d)
+i686-w64-mingw32-gcc -O2 -nostdlib -fno-stack-protector -Wl,--entry,_probe@0 \
+  native/swapchain-probe.c -lkernel32 -ld3d9 -o "$probe_dir/probe.exe"
+xvfb-run -a /path/to/winrun32 --run "$probe_dir/probe.exe"
+```
+
+The older game build then created an 800×600 chain, passed back-buffer
+initialization, and left the previous startup wait. It faulted before
+presenting. The last guest stack trace contains the startup frame
+timing call at `0x0061b3d6`. The fault address was `0x42055556`.
+The main menu still needs visual verification.

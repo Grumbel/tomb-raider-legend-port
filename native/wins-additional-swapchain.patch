@@ -1,0 +1,167 @@
+--- a/native/wins_d3d9.zig
++++ b/native/wins_d3d9.zig
+@@ -3555,8 +3555,130 @@
+ 
+-fn dev9_CreateAdditionalSwapChain(this: *anyopaque, p0: ?*D3DPRESENT_PARAMETERS, p1: ?*?*anyopaque) callconv(W) HRESULT {
+-    _ = this;
+-    _ = p0;
+-    _ = p1;
+-    std.debug.print("[WINS:D3D9] device!CreateAdditionalSwapChain is not implemented yet (caller 0x{x})\n", .{@returnAddress()});
+-    return E_NOTIMPL;
++const IID_IDirect3DSwapChain9 = GUID{
++    .Data1 = 0x794950f2, .Data2 = 0xadfc, .Data3 = 0x458a,
++    .Data4 = .{ 0x90, 0x5e, 0x10, 0xa7, 0x0b, 0x0b, 0x50, 0x3b },
++};
++
++const SwapChain = extern struct {
++    vtable: *const VTable = &methods,
++    refs: u32 = 1,
++    device: *WinsD3DDevice9,
++    buffer: *WinsSurface9,
++    parameters: D3DPRESENT_PARAMETERS,
++
++    const VTable = extern struct {
++        query: *const @TypeOf(query),
++        addRef: *const @TypeOf(addRef),
++        release: *const @TypeOf(release),
++        present: *const @TypeOf(present),
++        frontBuffer: *const @TypeOf(frontBuffer),
++        backBuffer: *const @TypeOf(backBuffer),
++        raster: *const @TypeOf(raster),
++        display: *const @TypeOf(display),
++        getDevice: *const @TypeOf(getDevice),
++        parameters: *const @TypeOf(getParameters),
++    };
++
++    const methods = VTable{
++        .query = &query, .addRef = &addRef, .release = &release, .present = &present,
++        .frontBuffer = &frontBuffer, .backBuffer = &backBuffer, .raster = &raster,
++        .display = &display, .getDevice = &getDevice, .parameters = &getParameters,
++    };
++
++    fn query(self: *SwapChain, iid: ?*align(1) const GUID, result: ?*?*anyopaque) callconv(W) HRESULT {
++        const out = result orelse return E_POINTER;
++        out.* = null;
++        const id = iid orelse return E_POINTER;
++        if (!guidEql(id, &IID_IUnknown) and !guidEql(id, &IID_IDirect3DSwapChain9))
++            return E_NOINTERFACE;
++        _ = addRef(self);
++        out.* = self;
++        return S_OK;
++    }
++
++    fn addRef(self: *SwapChain) callconv(W) u32 {
++        self.refs += 1;
++        return self.refs;
++    }
++
++    fn release(self: *SwapChain) callconv(W) u32 {
++        self.refs -= 1;
++        if (self.refs != 0) return self.refs;
++        const dev = self.device;
++        _ = surf_Release(self.buffer);
++        dev.allocator.destroy(self);
++        _ = dev9_Release(dev);
++        return 0;
++    }
++
++    fn present(self: *SwapChain, source: ?*const D3DRECT, dest: ?*const D3DRECT, window: usize, dirty: ?*const anyopaque, flags: u32) callconv(W) HRESULT {
++        if (source != null or dest != null or dirty != null or flags != 0 or
++            (window != 0 and window != self.parameters.hDeviceWindow)) return D3DERR_INVALIDCALL;
++        if (self.device.host and !hostgl.presentSurface(self.device, self.buffer)) return D3DERR_INVALIDCALL;
++        self.device.frame_count += 1;
++        return D3D_OK;
++    }
++
++    fn frontBuffer(_: *SwapChain, _: ?*anyopaque) callconv(W) HRESULT {
++        return E_NOTIMPL;
++    }
++
++    fn backBuffer(self: *SwapChain, index: u32, kind: u32, result: ?*?*anyopaque) callconv(W) HRESULT {
++        const out = result orelse return D3DERR_INVALIDCALL;
++        out.* = null;
++        if (index != 0 or kind != 0) return D3DERR_INVALIDCALL;
++        _ = surf_AddRef(self.buffer);
++        out.* = self.buffer;
++        return D3D_OK;
++    }
++
++    fn raster(_: *SwapChain, _: ?*anyopaque) callconv(W) HRESULT {
++        return E_NOTIMPL;
++    }
++
++    fn display(_: *SwapChain, result: ?*D3DDISPLAYMODE) callconv(W) HRESULT {
++        const out = result orelse return D3DERR_INVALIDCALL;
++        out.* = kDisplayMode;
++        return D3D_OK;
++    }
++
++    fn getDevice(self: *SwapChain, result: ?*?*anyopaque) callconv(W) HRESULT {
++        const out = result orelse return D3DERR_INVALIDCALL;
++        _ = dev9_AddRef(self.device);
++        out.* = self.device;
++        return D3D_OK;
++    }
++
++    fn getParameters(self: *SwapChain, result: ?*D3DPRESENT_PARAMETERS) callconv(W) HRESULT {
++        const out = result orelse return D3DERR_INVALIDCALL;
++        out.* = self.parameters;
++        return D3D_OK;
++    }
++};
++
++fn dev9_CreateAdditionalSwapChain(this: *anyopaque, parameters: ?*D3DPRESENT_PARAMETERS, result: ?*?*anyopaque) callconv(W) HRESULT {
++    const self: *WinsD3DDevice9 = @ptrCast(@alignCast(this));
++    const out = result orelse return D3DERR_INVALIDCALL;
++    out.* = null;
++    const requested = parameters orelse return D3DERR_INVALIDCALL;
++    var p = requested.*;
++    if (p.Windowed == 0 or p.BackBufferCount > 1 or p.MultiSampleType != D3DMULTISAMPLE_NONE)
++        return D3DERR_NOTAVAILABLE;
++    if (p.BackBufferWidth == 0) p.BackBufferWidth = kDisplayMode.Width;
++    if (p.BackBufferHeight == 0) p.BackBufferHeight = kDisplayMode.Height;
++    if (p.BackBufferWidth > 4096 or p.BackBufferHeight > 4096) return D3DERR_NOTAVAILABLE;
++    if (p.BackBufferFormat == 0) p.BackBufferFormat = kDisplayMode.Format;
++    p.BackBufferCount = 1;
++    const chain = self.allocator.create(SwapChain) catch return E_OUTOFMEMORY;
++    var raw: ?*anyopaque = null;
++    const hr = dev9_CreateRenderTarget(this, p.BackBufferWidth, p.BackBufferHeight, p.BackBufferFormat, p.MultiSampleType, p.MultiSampleQuality, 0, &raw, null);
++    if (hr != D3D_OK) {
++        self.allocator.destroy(chain);
++        return hr;
++    }
++    _ = dev9_AddRef(self);
++    chain.* = .{ .device = self, .buffer = @ptrCast(@alignCast(raw.?)), .parameters = p };
++    requested.* = p;
++    out.* = chain;
++    std.debug.print("[WINS:D3D9] Additional swap chain {d}x{d} format {d}\n", .{ p.BackBufferWidth, p.BackBufferHeight, p.BackBufferFormat });
++    return D3D_OK;
+ }
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -1897,2 +1897,25 @@
+ 
++const SwapSurfaceJob = struct { dev: *Device, surface: *d3d.WinsSurface9, ok: bool = false };
++
++fn swapSurfaceJob(raw: ?*anyopaque) void {
++    const job: *SwapSurfaceJob = @ptrCast(@alignCast(raw.?));
++    if (!bindCopy(job.dev, 0, job.surface)) return;
++    const gl = &host.gl;
++    const w = job.surface.width;
++    const h = job.surface.height;
++    if (host.width != w or host.height != h) host.resize(w, h);
++    gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++    gl.glDisable(GL_SCISSOR_TEST);
++    gl.glColorMask(1, 1, 1, 1);
++    gl.glBlitFramebuffer(0, 0, @intCast(w), @intCast(h), 0, @intCast(h), @intCast(w), 0, 0x4000, 0x2601);
++    host.swap();
++    job.ok = true;
++}
++
++pub fn presentSurface(dev: *Device, surface: *d3d.WinsSurface9) bool {
++    var job: SwapSurfaceJob = .{ .dev = dev, .surface = surface };
++    host.run(&swapSurfaceJob, &job);
++    return job.ok;
++}
++
+ // ---- occlusion queries --------------------------------------------------------

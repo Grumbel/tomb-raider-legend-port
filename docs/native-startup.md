@@ -5,6 +5,22 @@ unchanged under a Linux i386 PE host. Steam remains a follow-up target.
 Both executables share the same engine code at the same addresses.
 Keep the older executable with its own Bigfile set.
 
+## Build and run with Nix
+
+On x86-64 Linux with flakes enabled and an X11 or XWayland session:
+
+```sh
+nix build
+nix run
+nix run . -- "/path/to/Tomb Raider - Legend"
+```
+
+With no argument, the launcher uses the older installation in
+`~/games/TombRaiderLegend/drive_c/Program Files/Tomb Raider - Legend`.
+It checks the executable fingerprint and stages the game temporarily.
+Game files are supplied at runtime. The Nix store contains the launcher
+and native loader. Use `nix build .#winrun32` for the loader alone.
+
 ## Reproduce the main-menu run
 
 The older 1.2 build reached its original main menu under native WINS

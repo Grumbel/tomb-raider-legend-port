@@ -1,0 +1,45 @@
+{
+  "nodes": {
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1795745122,
+        "narHash": "sha256-Gja9/QSid9d+cZFxkfouWo1V75Sm04sSFXQ9ZpwERXs=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "2ced669bc364aaadc953d5891c0d3edb6f521a00",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-26.05",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nixpkgs": "nixpkgs",
+        "wins": "wins"
+      }
+    },
+    "wins": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795457891,
+        "narHash": "sha256-peEVkwig4iabYayKW5zA93K9SYucnb/brGnaPkrJ4wk=",
+        "owner": "DannyBaanks",
+        "repo": "WINS",
+        "rev": "eeb035fa3bbaae4d0f301478f097bb09a7640b99",
+        "type": "github"
+      },
+      "original": {
+        "owner": "DannyBaanks",
+        "repo": "WINS",
+        "rev": "eeb035fa3bbaae4d0f301478f097bb09a7640b99",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

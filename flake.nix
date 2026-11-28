@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+{
+  description = "Run Tomb Raider: Legend 1.2 on Linux with the native WINS loader";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    wins = {
+      url = "github:DannyBaanks/WINS/eeb035fa3bbaae4d0f301478f097bb09a7640b99";
+      flake = false;
+    };
+  };
+
+  outputs = { nixpkgs, wins, ... }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+      pkgs32 = pkgs.pkgsi686Linux;
+      zig = pkgs.fetchurl {
+        url = "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz";
+        hash = "sha256-cOSWZKdDdLSLUebz/fv0N/Y5XUJQkFBYi9SavlK6PQA=";
+      };
+
+      winrun32 = pkgs.stdenv.mkDerivation {
+        pname = "legend-winrun32";
+        version = "eeb035f";
+        src = wins;
+        nativeBuildInputs = [ pkgs.git pkgs.patchelf ];
+        dontConfigure = true;
+        dontPatchELF = true;
+        dontStrip = true;
+
+        patchPhase = ''
+          runHook prePatch
+          cp ${./native/pe32-dll.zig} native/tr7_pe32_dll.zig
+          git apply ${./native/wins-reg-open-key-w.patch} \
+            ${./native/wins-overlapped-read.patch} \
+            ${./native/wins-legend-default-setup.patch} \
+            ${./native/wins-directinput-com.patch} \
+            ${./native/wins-reg-enum-value.patch} \
+            ${./native/wins-module-filename.patch} \
+            ${./native/wins-legacy-steam-dll.patch} \
+            ${./native/wins-paint-callback.patch} \
+            ${./native/wins-additional-swapchain.patch} \
+            ${./native/wins-monitor-startup.patch} \
+            ${./native/wins-pointer-startup.patch} \
+            ${./native/wins-tr7-resource-code.patch} \
+            ${./native/wins-mixed-vertex-texturing.patch}
+          runHook postPatch
+        '';
+
+        buildPhase = ''
+          runHook preBuild
+          mkdir zig
+          tar -xJf ${zig} -C zig --strip-components=1
+          export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global"
+          export ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local"
+          ./zig/zig build-exe native/winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \
+            -O ReleaseFast -lc -dynamic --image-base 0x2000000
+          runHook postBuild
+        '';
+
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 winrun32 "$out/bin/winrun32"
+          patchelf --set-interpreter ${pkgs32.glibc}/lib/ld-linux.so.2 \
+            --set-rpath ${pkgs.lib.makeLibraryPath [ pkgs32.glibc pkgs32.libx11 pkgs32.libglvnd ]} \
+            "$out/bin/winrun32"
+          runHook postInstall
+        '';
+      };
+
+      legend = pkgs.writeShellApplication {
+        name = "tomb-raider-legend";
+        runtimeInputs = [ pkgs.coreutils ];
+        text = ''
+          if [[ "''${1:-}" == --help ]]; then
+            printf 'Usage: tomb-raider-legend [GAME_DIRECTORY]\n'
+            printf 'Run the older Tomb Raider: Legend 1.2 installation in X11.\n'
+            exit 0
+          fi
+          if (( $# > 1 )); then
+            echo 'Usage: tomb-raider-legend [GAME_DIRECTORY]' >&2
+            exit 2
+          fi
+
+          game="''${1:-$HOME/games/TombRaiderLegend/drive_c/Program Files/Tomb Raider - Legend}"
+          if ! game=$(realpath -e -- "$game") || [[ ! -d "$game" ]]; then
+            echo 'Pass the directory of the older Legend 1.2 installation.' >&2
+            exit 1
+          fi
+          if [[ ! -r "$game/trl.exe" || ! -r "$game/binkw32.dll" ]]; then
+            echo "trl.exe or binkw32.dll is missing in $game" >&2
+            exit 1
+          fi
+          read -r digest _ < <(sha256sum < "$game/trl.exe")
+          if [[ "$digest" != 561622f44955e63f721ae07d9caff1fa6a79fe645e785cbf4bea0b96e2fa393e ]]; then
+            echo 'This launcher requires the older Legend 1.2 executable.' >&2
+            exit 1
+          fi
+
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          for index in $(seq -w 0 50); do
+            asset="bigfile.0$index"
+            if [[ ! -r "$game/$asset" ]]; then
+              echo "$asset is missing in $game" >&2
+              exit 1
+            fi
+            ln -s -- "$game/$asset" "$stage/$asset"
+          done
+          cp -- "$game/trl.exe" "$game/binkw32.dll" "$stage/"
+          shopt -s nullglob
+          for movie in "$game"/*.bik; do
+            ln -s -- "$movie" "$stage/"
+          done
+
+          export WINS_TR7_USE_DEFAULTS=1
+          export LD_LIBRARY_PATH="/run/opengl-driver-32/lib:${pkgs32.mesa}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-/run/opengl-driver-32/lib/dri:${pkgs32.mesa}/lib/dri}"
+          ${winrun32}/bin/winrun32 --run --ignore-missing-imports "$stage/trl.exe"
+        '';
+      };
+    in
+    {
+      packages.${system} = {
+        default = legend;
+        inherit winrun32;
+      };
+      apps.${system}.default = {
+        type = "app";
+        program = "${legend}/bin/tomb-raider-legend";
+        meta.description = "Run the older Tomb Raider: Legend 1.2 installation";
+      };
+    };
+}

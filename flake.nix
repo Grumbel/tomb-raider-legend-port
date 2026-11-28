@@ -131,11 +131,24 @@
             exit 1
           fi
 
-          state="''${XDG_DATA_HOME:-$HOME/.local/share}/tomb-raider-legend"
-          mkdir -p -- "$state"
+          data="''${XDG_DATA_HOME:-$HOME/.local/share}/tomb-raider-legend"
+          state="''${XDG_STATE_HOME:-$HOME/.local/state}/tomb-raider-legend"
+          mkdir -p -- "$data" "$state"
           export WINS_TR7_STATE_DIR
           WINS_TR7_STATE_DIR=$(realpath -e -- "$state")
-          export LOCALAPPDATA="$WINS_TR7_STATE_DIR"
+          export LOCALAPPDATA
+          LOCALAPPDATA=$(realpath -e -- "$data")
+
+          # Copy legacy saves once without replacing any saves in the new location.
+          if [[ "$LOCALAPPDATA" != "$WINS_TR7_STATE_DIR" &&
+                ! -e "$WINS_TR7_STATE_DIR/.saves-migrated" ]]; then
+            for item in autosave.dat 'Saved Games'; do
+              if [[ -e "$LOCALAPPDATA/$item" ]]; then
+                cp -a --update=none -- "$LOCALAPPDATA/$item" "$WINS_TR7_STATE_DIR/"
+              fi
+            done
+            touch -- "$WINS_TR7_STATE_DIR/.saves-migrated"
+          fi
 
           stage=$(mktemp -d)
           trap 'rm -rf -- "$stage"' EXIT

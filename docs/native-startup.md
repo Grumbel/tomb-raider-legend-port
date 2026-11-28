@@ -31,9 +31,12 @@ its rendering resolution. The loader accepts widths from
 current display mode. The game scales to fit and keeps its aspect ratio.
 Use `--resolution` with `--fullscreen` to change the internal render size.
 
-Options and savegames are stored in
+Savegames (`autosave.dat` and `Saved Games`) are stored in
+`${XDG_STATE_HOME:-$HOME/.local/state}/tomb-raider-legend`.
+Options (`wins_reg.bin`) use
 `${XDG_DATA_HOME:-$HOME/.local/share}/tomb-raider-legend`.
-The directory contains `wins_reg.bin`, `autosave.dat` and `Saved Games`.
+The first launch copies saves from the previous data directory when
+present and keeps any saves already in the state directory.
 
 Connect an SDL-compatible gamepad before running `nix run`. The flake
 includes the 32-bit SDL GameController library, which WINS exposes to

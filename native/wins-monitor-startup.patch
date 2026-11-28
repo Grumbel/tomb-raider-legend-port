@@ -1,0 +1,97 @@
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -5226,2 +5226,58 @@
+ 
++const GuestStickyKeys = extern struct { size: u32, flags: u32 };
++var guest_sticky_flags: std.atomic.Value(u32) = .init(0);
++
++fn SystemParametersInfoA(action: u32, size: u32, data: ?*GuestStickyKeys, flags: u32) callconv(W) i32 {
++    _ = flags;
++    if (action != 0x3a and action != 0x3b) {
++        g_last_error = 50;
++        return 0;
++    }
++    const keys = data orelse {
++        g_last_error = 87;
++        return 0;
++    };
++    if (size != @sizeOf(GuestStickyKeys) or keys.size != size) {
++        g_last_error = 87;
++        return 0;
++    }
++    if (action == 0x3a) keys.flags = guest_sticky_flags.load(.monotonic) else
++        guest_sticky_flags.store(keys.flags, .monotonic);
++    return 1;
++}
++
++const GuestMonitorInfo = extern struct {
++    size: u32,
++    monitor: user32_mod.RECT,
++    work: user32_mod.RECT,
++    flags: u32,
++};
++
++fn primaryMonitorRect() user32_mod.RECT {
++    return .{ .left = 0, .top = 0, .right = @intCast(d3d9.kDisplayMode.Width), .bottom = @intCast(d3d9.kDisplayMode.Height) };
++}
++
++fn MonitorFromWindow(hwnd: usize, flags: u32) callconv(W) usize {
++    var window: user32_mod.RECT = undefined;
++    const monitor = primaryMonitorRect();
++    if (user32_mod.GetWindowRect(hwnd, &window) != 0 and
++        window.left < monitor.right and window.right > monitor.left and
++        window.top < monitor.bottom and window.bottom > monitor.top)
++        return d3d9.primary_monitor;
++    return if (flags == 1 or flags == 2) d3d9.primary_monitor else 0;
++}
++
++fn GetMonitorInfoA(handle: usize, result: ?*GuestMonitorInfo) callconv(W) i32 {
++    const out = result orelse return 0;
++    if (handle != d3d9.primary_monitor or out.size != @sizeOf(GuestMonitorInfo)) {
++        g_last_error = 87;
++        return 0;
++    }
++    const monitor = primaryMonitorRect();
++    out.monitor = monitor;
++    out.work = monitor;
++    out.flags = 1;
++    return 1;
++}
++
+ fn LoadCursorA(hInstance: usize, lpCursorName: ?[*:0]const u8) callconv(W) usize {
+@@ -5826,2 +5882,3 @@
+ fn unhandledApiStub() callconv(W) usize {
++    std.debug.print("[WINS:missing] Called unresolved import from 0x{x}\n", .{@returnAddress()});
+     return 0;
+@@ -6054,2 +6111,5 @@
+         if (user32_mod.lookup(name)) |addr| return @ptrFromInt(addr);
++        if (std.mem.eql(u8, name, "SystemParametersInfoA")) return @ptrCast(&SystemParametersInfoA);
++        if (std.mem.eql(u8, name, "MonitorFromWindow")) return @ptrCast(&MonitorFromWindow);
++        if (std.mem.eql(u8, name, "GetMonitorInfoA")) return @ptrCast(&GetMonitorInfoA);
+         if (std.mem.eql(u8, name, "FillRect")) return @ptrCast(&FillRect);
+--- a/native/wins_d3d9.zig
++++ b/native/wins_d3d9.zig
+@@ -2589,3 +2589,3 @@
+ /// The one display mode this adapter offers.
+-const kDisplayMode: D3DDISPLAYMODE = .{
++pub const kDisplayMode: D3DDISPLAYMODE = .{
+     .Width = 1280,
+@@ -2907,15 +2907,7 @@
+ 
+-/// IDirect3D9::GetAdapterMonitor.
+-///
+-/// The guest asks for the monitor of an adapter it is about to create a
+-/// device on. There is no X11 monitor behind this adapter yet, so the handle
+-/// is null and the call says so.
++pub const primary_monitor: usize = 0x4d0001;
++
+ fn d3d9_GetAdapterMonitor(this: *anyopaque, adapter: u32) callconv(W) usize {
+     _ = this;
+-    if (adapter != 0) {
+-        std.debug.print("[WINS:D3D9] GetAdapterMonitor: adapter {d} does not exist\n", .{adapter});
+-        return 0;
+-    }
+-    std.debug.print("[WINS:D3D9] GetAdapterMonitor: this adapter has no monitor yet; answering a null handle\n", .{});
+-    return 0;
++    return if (adapter == 0) primary_monitor else 0;
+ }

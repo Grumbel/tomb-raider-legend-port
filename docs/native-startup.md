@@ -213,3 +213,20 @@ initialization, and left the previous startup wait. It faulted before
 presenting. The last guest stack trace contains the startup frame
 timing call at `0x0061b3d6`. The fault address was `0x42055556`.
 The main menu still needs visual verification.
+
+## Monitor and accessibility calls
+
+Apply `native/wins-monitor-startup.patch` after the swap-chain patch.
+It gives D3D9 and USER32 a consistent single-monitor identity and
+models the StickyKeys settings in the guest process. It also prints
+the caller address when an unresolved import is invoked in diagnostic
+mode.
+
+The caller trace documented two StickyKeys calls before device
+creation and a monitor lookup after creating the 800×600 chain. An
+i386 PE probe verified the guest settings round trip and that USER32
+and D3D9 report the same primary monitor. On the older game build,
+the patches moved startup past the previous fault and through input
+initialization to the first cursor-position calls in the message loop.
+[SystemParametersInfoA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa)
+[MonitorFromWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromwindow)

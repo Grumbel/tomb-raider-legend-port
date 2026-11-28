@@ -106,3 +106,21 @@ the process faulted. The setup code calls the unresolved
 `DialogBoxParamW` import at `0x00efd208`. Monitor and dialog behavior
 remain to be implemented or traced. A window or menu has yet to be
 verified with the Wine-free loader.
+
+## Graphics setup and Steam startup
+
+The unmodified Steam executable reached its own entry point at
+`0x01575000` in a bounded diagnostic launch with WINS. It displayed
+**Failed to find Steam** and exited with code 2 before entering the
+shared engine. The test ran outside Steam's compatibility-tool launch
+path. A real Steam launch through the native loader remains unverified.
+
+The separate `native/wins-legend-default-setup.patch` enables an
+opt-in diagnostic for the older control. Set `WINS_TR7_USE_DEFAULTS=1`
+to accept the rendering settings the engine already supplied for
+setup dialog resources 101 and 102. This is a startup probe and does
+not display the setup dialog. With template 102 accepted, the older
+control requested its game window, created a D3D9 device, and began
+DirectSound and input initialization. The input path requested
+`CLSID_DirectInput8` via `CoCreateInstance`, which WINS reported as
+unregistered.

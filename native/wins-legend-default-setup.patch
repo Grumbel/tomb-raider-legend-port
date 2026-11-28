@@ -1,0 +1,30 @@
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -5308,6 +5308,18 @@
+     return @ptrCast(&g_argv_ptr);
+ }
+ 
++// Legend supplies a populated rendering configuration before calling its
++// setup dialog. The opt-in defaults mode accepts that configuration unchanged.
++fn LegendDefaultSetup(instance: usize, template: usize, parent: usize, callback: usize, parameter: usize) callconv(W) isize {
++    _ = instance;
++    _ = parent;
++    _ = callback;
++    _ = parameter;
++    if (template != 101 and template != 102) return 0;
++    std.debug.print("[WINS:TR7] Accepted existing rendering settings for setup template {d}\n", .{template});
++    return 1;
++}
++
+ fn RegOpenKeyExA(hKey: usize, lpSubKey: ?[*:0]const u8, ulOptions: u32, samDesired: u32, phkResult: ?*usize) callconv(W) i32 {
+     _ = hKey; _ = ulOptions; _ = samDesired;
+     const sub = if (lpSubKey) |s| std.mem.sliceTo(s, 0) else "";
+@@ -5953,6 +5965,8 @@
+         if (std.mem.eql(u8, name, "AddVectoredExceptionHandler")) return @ptrCast(&AddVectoredExceptionHandler);
+     } else if (std.ascii.eqlIgnoreCase(dll, "user32.dll") or std.ascii.eqlIgnoreCase(dll, "user32")) {
+         if (user32_mod.lookup(name)) |addr| return @ptrFromInt(addr);
++        if (std.mem.eql(u8, name, "DialogBoxParamW") and getenv("WINS_TR7_USE_DEFAULTS") != null)
++            return @ptrCast(&LegendDefaultSetup);
+         if (std.mem.eql(u8, name, "GetSystemMetrics")) return @ptrCast(&GetSystemMetrics);
+         if (std.mem.eql(u8, name, "LoadIconA")) return @ptrCast(&LoadIconA);
+         if (std.mem.eql(u8, name, "LoadCursorA")) return @ptrCast(&LoadCursorA);

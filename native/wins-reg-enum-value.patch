@@ -1,0 +1,52 @@
+--- a/native/winrun_extra_dlls.zig
++++ b/native/winrun_extra_dlls.zig
+@@ -475,6 +475,41 @@
+     return 0;
+ }
+ 
++fn RegEnumValueA(hKey: usize, index: u32, name: ?[*]u8, name_len: ?*u32, reserved: ?*u32, value_type: ?*u32, data: ?[*]u8, data_len: ?*u32) callconv(W) i32 {
++    const name_capacity = name_len orelse return 87;
++    const name_buffer = name orelse return 87;
++    if (reserved != null or (data != null and data_len == null)) return 87;
++
++    acquireRegLock();
++    defer releaseRegLock();
++    regEnsureLoaded();
++    const key = regResolveKeyPath(hKey, "");
++    defer std.heap.page_allocator.free(key);
++
++    var matched: u32 = 0;
++    for (reg_values.items) |entry| {
++        if (!std.mem.eql(u8, key, entry.key_path)) continue;
++        if (matched != index) {
++            matched += 1;
++            continue;
++        }
++
++        if (value_type) |out| out.* = entry.reg_type;
++        if (data_len) |out| {
++            const capacity = out.*;
++            out.* = @intCast(entry.data.len);
++            if (data != null and capacity < entry.data.len) return 234;
++        }
++        if (name_capacity.* <= entry.name.len) return 234;
++        if (data) |buffer| @memcpy(buffer[0..entry.data.len], entry.data);
++        @memcpy(name_buffer[0..entry.name.len], entry.name);
++        name_buffer[entry.name.len] = 0;
++        name_capacity.* = @intCast(entry.name.len);
++        return 0;
++    }
++    return 259; // ERROR_NO_MORE_ITEMS
++}
++
+ fn RegQueryValueExW(hKey: usize, lpValueName: ?[*:0]const u16, lpReserved: ?*u32, lpType: ?*u32, lpData: ?[*]u8, lpcbData: ?*u32) callconv(W) i32 {
+     _ = lpReserved;
+     const vname = regAllocLowerUtf16(lpValueName);
+@@ -816,6 +851,7 @@
+     if (std.mem.eql(u8, name, "RegCreateKeyA")) return @intFromPtr(&RegCreateKeyA);
+     if (std.mem.eql(u8, name, "RegOpenKeyExW")) return @intFromPtr(&RegOpenKeyExW);
+     if (std.mem.eql(u8, name, "RegOpenKeyW")) return @intFromPtr(&RegOpenKeyW);
++    if (std.mem.eql(u8, name, "RegEnumValueA")) return @intFromPtr(&RegEnumValueA);
+     if (std.mem.eql(u8, name, "RegOpenKeyExA")) return @intFromPtr(&RegOpenKeyExA);
+     if (std.mem.eql(u8, name, "RegCreateKeyExW")) return @intFromPtr(&RegCreateKeyExW);
+     if (std.mem.eql(u8, name, "RegCreateKeyExA")) return @intFromPtr(&RegCreateKeyExA);

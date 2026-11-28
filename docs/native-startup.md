@@ -134,3 +134,9 @@ created a 2×2 OpenGL window using llvmpipe under Xvfb. The window is an
 initialization milestone. The game faulted later while enumerating
 input settings through the unresolved `RegEnumValueA` import
 at `0x00efd000`.
+
+Apply `native/wins-reg-enum-value.patch` after the wide registry patch.
+It exposes ANSI enumeration through the shared registry backend.
+A freestanding PE probe verified enumeration of a stored DWORD, the
+buffer-too-small result, and the end-of-enumeration result. The older
+engine passed registry enumeration and faulted later in startup.

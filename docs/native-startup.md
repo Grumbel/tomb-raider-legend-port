@@ -1,0 +1,79 @@
+# Wine-free startup
+
+The target is the original Steam App ID 7000 executable starting under a
+Linux i386 PE host. Use the Steam installation as the runtime target and
+the older 1.2 installation as a diagnostic control. Both executables
+contain the same engine code at the same addresses. The Steam startup
+section requires a separate compatibility check with the Steam client.
+
+## Evaluate the native loader
+
+WINS provides an i386 PE host with Win32 and D3D9 shims. The initial
+evaluation uses upstream commit
+`eeb035fa3bbaae4d0f301478f097bb09a7640b99` and Zig 0.16.0.
+[WINS source](https://github.com/DannyBaanks/WINS/tree/eeb035fa3bbaae4d0f301478f097bb09a7640b99)
+
+Build only `winrun32` from the WINS checkout:
+
+```sh
+zig build-exe native/winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \
+  -O ReleaseFast -lc -dynamic --image-base 0x2000000
+```
+
+The host ELF image base keeps it clear of the guest at `0x00400000`.
+If the system has no `/lib/ld-linux.so.2`, use `patchelf
+--set-interpreter` to point the loader at the host's i386 glibc
+interpreter and set its runtime search path to the corresponding libraries.
+
+Run the import inventory before attempting execution:
+
+```sh
+steam_game="$HOME/games/SteamLibrary/steamapps/common/Tomb Raider Legend"
+./winrun32 --imports "$steam_game/trl.exe"
+```
+
+This maps the executable and reports the loader's resolution result for
+each import. WINS uses a separate `--run` mode to invoke the guest entry
+point. A resolved import establishes that a shim is present. Its runtime
+behavior still needs validation against the Proton baseline.
+
+## Initial findings
+
+The upstream loader mapped both local executables at `0x00400000`.
+Their import reports matched slot for slot. WINS resolved 145 of 178
+imports and refused normal startup with 33 unresolved slots.
+
+| DLL | Unresolved upstream |
+| --- | ---: |
+| USER32 | 18 |
+| WINMM | 9 |
+| ADVAPI32 | 2 |
+| BINKW32 | 2 |
+| KERNEL32 | 1 |
+| OLE32 | 1 |
+
+For diagnosis, the older control can be run from a temporary
+installation with `--run --ignore-missing-imports`. This is useful for
+locating the first missing call. The generic unresolved handler has
+zero arguments and cannot unwind arbitrary stdcall argument lists,
+so the process may fail after the actual unresolved call.
+
+The older control reached its PE entry at `0x00ee7488` and requested
+game settings from the loader's Win32 registry. Disassembly of the
+failing stack frame showed a call to the `RegOpenKeyW` import at
+`0x00efd008`, followed by an invalid return. Apply the local WINS patch
+to route this import through its existing wide-character registry
+backend with the correct i386 calling convention:
+
+```sh
+git apply /path/to/tombraider-legend/native/wins-reg-open-key-w.patch
+```
+
+Apply the patch from the pinned WINS checkout before building.
+
+The patched census resolved 146 of 178 Steam imports. The older control
+passed the registry lookup, opened `BIGFILE.000`, and then spent the rest
+of the bounded run issuing reads at EOF. Disassembly shows the archive
+reader passing a real `OVERLAPPED` structure to `ReadFile`. The loader
+ignores that argument and never records a byte count for
+`GetOverlappedResult`, which is the next native I/O boundary to test.

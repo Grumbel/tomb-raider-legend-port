@@ -1,10 +1,9 @@
 # Wine-free startup
 
-The target is the original Steam App ID 7000 executable starting under a
-Linux i386 PE host. Use the Steam installation as the runtime target and
-the older 1.2 installation as a diagnostic control. Both executables
-contain the same engine code at the same addresses. The Steam startup
-section requires a separate compatibility check with the Steam client.
+The first runtime target is the older Legend 1.2 installation running
+unchanged under a Linux i386 PE host. Steam remains a follow-up target.
+Both executables share the same engine code at the same addresses.
+Keep the older executable with its own Bigfile set.
 
 ## Evaluate the native loader
 
@@ -175,3 +174,18 @@ Valve's installed file. That file has 166 imports. WINS resolved 150
 after adding the ANSI registry-key shim, leaving 16 across KERNEL32,
 USER32, and PSAPI. The native loader rejected the incomplete binding
 before invoking Valve's code. Steam-backed game startup remains open.
+
+## Older build paint and presentation
+
+Apply `native/wins-paint-callback.patch` after the legacy DLL patch.
+It gives the i386 paint callback a correctly shaped `FillRect` entry
+point. The i386 USER32 backend supplies a placeholder paint DC, so
+this path reports that filling the rectangle is unsupported.
+
+With the patch, the older control kept a 2×2 native X11 window open
+through a bounded run. The main thread was sampled in the original
+engine's startup message loop, sleeping for 100 ms between iterations.
+The D3D9 trace showed an unsupported `CreateAdditionalSwapChain`
+call. Disassembly confirms that the engine checks the error and
+requires a back buffer from the additional chain on success. A
+rendered game frame or main menu has yet to be verified.

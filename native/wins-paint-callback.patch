@@ -1,0 +1,22 @@
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -5674,4 +5674,13 @@
+ }
+ 
++fn FillRect(hdc: usize, rect: ?*const anyopaque, brush: usize) callconv(W) i32 {
++    _ = hdc;
++    _ = rect;
++    _ = brush;
++    // The i386 USER32 paint DC is a placeholder, so there is no GDI surface.
++    g_last_error = 50; // ERROR_NOT_SUPPORTED
++    return 0;
++}
++
+ fn GetStockObject(i: i32) callconv(W) usize {
+     _ = i;
+@@ -6044,4 +6053,5 @@
+     } else if (std.ascii.eqlIgnoreCase(dll, "user32.dll") or std.ascii.eqlIgnoreCase(dll, "user32")) {
+         if (user32_mod.lookup(name)) |addr| return @ptrFromInt(addr);
++        if (std.mem.eql(u8, name, "FillRect")) return @ptrCast(&FillRect);
+         if (std.mem.eql(u8, name, "DialogBoxParamW") and getenv("WINS_TR7_USE_DEFAULTS") != null)
+             return @ptrCast(&LegendDefaultSetup);

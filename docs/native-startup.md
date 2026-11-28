@@ -31,6 +31,10 @@ its rendering resolution. The loader accepts widths from
 current display mode. The game scales to fit and keeps its aspect ratio.
 Use `--resolution` with `--fullscreen` to change the internal render size.
 
+Options and savegames are stored in
+`${XDG_DATA_HOME:-$HOME/.local/share}/tomb-raider-legend`.
+The directory contains `wins_reg.bin`, `autosave.dat` and `Saved Games`.
+
 Connect an SDL-compatible gamepad before running `nix run`. The flake
 includes the 32-bit SDL GameController library, which WINS exposes to
 Legend as an Xbox 360 controller through XInput. Look for
@@ -90,7 +94,7 @@ for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com
   reg-enum-value module-filename legacy-steam-dll paint-callback \
   additional-swapchain monitor-startup pointer-startup tr7-resource-code \
   mixed-vertex-texturing swapchain-profile render-profile render-affinity \
-  legend-resolution thread-start-abi fullscreen
+  legend-resolution thread-start-abi fullscreen legend-persistence
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

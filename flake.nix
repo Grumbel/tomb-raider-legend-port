@@ -50,7 +50,8 @@
             ${./native/wins-render-affinity.patch} \
             ${./native/wins-legend-resolution.patch} \
             ${./native/wins-thread-start-abi.patch} \
-            ${./native/wins-fullscreen.patch}
+            ${./native/wins-fullscreen.patch} \
+            ${./native/wins-legend-persistence.patch}
           runHook postPatch
         '';
 
@@ -129,6 +130,12 @@
             echo 'This launcher requires the older Legend 1.2 executable.' >&2
             exit 1
           fi
+
+          state="''${XDG_DATA_HOME:-$HOME/.local/share}/tomb-raider-legend"
+          mkdir -p -- "$state"
+          export WINS_TR7_STATE_DIR
+          WINS_TR7_STATE_DIR=$(realpath -e -- "$state")
+          export LOCALAPPDATA="$WINS_TR7_STATE_DIR"
 
           stage=$(mktemp -d)
           trap 'rm -rf -- "$stage"' EXIT

@@ -140,3 +140,14 @@ It exposes ANSI enumeration through the shared registry backend.
 A freestanding PE probe verified enumeration of a stored DWORD, the
 buffer-too-small result, and the end-of-enumeration result. The older
 engine passed registry enumeration and faulted later in startup.
+
+Apply `native/wins-module-filename.patch` after the DirectInput patch.
+It replaces the hard-coded executable filename with the actual path
+of the loaded image in Win32 form. A PE probe checked a relative launch
+and the small-buffer result. The Steam image then advanced from
+**Failed to find Steam** (exit 2) to **Failed to load Steam** (exit 3).
+It called `LoadLibraryExA` for `Steam.dll`, then requested
+`SteamStartup`, `SteamIsAppSubscribed`, and `SteamCleanup`. The current
+WINS bridge exposes newer Steam client interfaces. It does not yet
+provide the legacy exports requested by this executable. The local
+Steam client ships a PE32 `legacycompat/Steam.dll` containing all three.

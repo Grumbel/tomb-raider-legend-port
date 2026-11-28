@@ -1,0 +1,19 @@
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -1934,5 +1934,6 @@
+ fn swapSurfaceJob(raw: ?*anyopaque) void {
+     const job: *SwapSurfaceJob = @ptrCast(@alignCast(raw.?));
++    var mark: u64 = if (prof_enabled) profNow() else 0;
+     if (!bindCopy(job.dev, 0, job.surface)) return;
+     const gl = &host.gl;
+     const w = job.surface.width;
+@@ -1943,5 +1944,9 @@
+     gl.glColorMask(1, 1, 1, 1);
+     gl.glBlitFramebuffer(0, 0, @intCast(w), @intCast(h), 0, @intCast(h), @intCast(w), 0, 0x4000, 0x2601);
+     host.swap();
++    if (prof_enabled) {
++        profLap(&mark, .present);
++        profFrame();
++    }
+     job.ok = true;
+ }

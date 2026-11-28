@@ -124,3 +124,13 @@ control requested its game window, created a D3D9 device, and began
 DirectSound and input initialization. The input path requested
 `CLSID_DirectInput8` via `CoCreateInstance`, which WINS reported as
 unregistered.
+
+Apply `native/wins-directinput-com.patch` after the setup patch. It routes
+in-process `CLSID_DirectInput8` requests for the ANSI and Unicode
+interfaces through WINS's existing DirectInput 8 implementation. The
+older executable then created and configured a mouse and keyboard.
+With 32-bit X11, GLVND and Mesa on the host library path, WINS also
+created a 2×2 OpenGL window using llvmpipe under Xvfb. The window is an
+initialization milestone. The game faulted later while enumerating
+input settings through the unresolved `RegEnumValueA` import
+at `0x00efd000`.

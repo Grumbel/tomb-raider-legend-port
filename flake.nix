@@ -4,13 +4,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    wins = {
-      url = "github:DannyBaanks/WINS/eeb035fa3bbaae4d0f301478f097bb09a7640b99";
-      flake = false;
-    };
   };
 
-  outputs = { nixpkgs, wins, ... }:
+  outputs = { nixpkgs, ... }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
@@ -23,7 +19,7 @@
       winrun32 = pkgs.stdenv.mkDerivation {
         pname = "legend-winrun32";
         version = "eeb035f";
-        src = wins;
+        src = ./external/WINS;
         nativeBuildInputs = [ pkgs.git pkgs.patchelf ];
         dontConfigure = true;
         dontPatchELF = true;

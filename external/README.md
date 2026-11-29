@@ -1,4 +1,23 @@
-# TRLAU menu hook
+# Vendored sources
+
+## WINS
+
+`WINS/` is a squashed Git subtree of
+[WINS](https://github.com/DannyBaanks/WINS) at revision
+`eeb035fa3bbaae4d0f301478f097bb09a7640b99`. The Nix build applies
+the Legend patches from `native/` to a build copy of the subtree.
+
+To update the upstream source, pull the desired commit into the subtree.
+
+```sh
+git subtree pull --prefix=external/WINS --squash \
+  https://github.com/DannyBaanks/WINS.git <revision>
+```
+
+Update the revision here and the version in `flake.nix`, then run
+`nix build .#winrun32` to check the patch series.
+
+## TRLAU menu hook
 
 `TRLAU-menu-hook/` contains the upstream source and all five pinned
 dependencies as ordinary files. The dependencies keep their upstream

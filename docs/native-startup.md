@@ -94,8 +94,10 @@ were unavailable. The game still logs unsupported pixel shader 1.1
 draws. Gameplay, sound output, and the Steam edition are outside
 this verification.
 
-Replay the patch series on the pinned WINS checkout, with
-`legend_repo` set to the absolute path of this repository:
+Run `nix build .#winrun32` from the repository root to build the
+patched loader from `external/WINS`. To build manually, replay the
+patch series in a temporary copy of `external/WINS`, with `legend_repo`
+set to the absolute path of this repository:
 
 ```sh
 cp "$legend_repo/native/pe32-dll.zig" native/tr7_pe32_dll.zig
@@ -135,7 +137,7 @@ evaluation uses upstream commit
 `eeb035fa3bbaae4d0f301478f097bb09a7640b99` and Zig 0.16.0.
 [WINS source](https://github.com/DannyBaanks/WINS/tree/eeb035fa3bbaae4d0f301478f097bb09a7640b99)
 
-Build only `winrun32` from the WINS checkout:
+For a manual build, compile only `winrun32` from the patched copy:
 
 ```sh
 zig build-exe native/winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \

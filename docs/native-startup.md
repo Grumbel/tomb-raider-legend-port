@@ -112,7 +112,7 @@ for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com
   legend-resolution thread-start-abi fullscreen legend-persistence \
   registry-fast-write tr7-menu-hook tr7-menu-imports tr7-menu-crt \
   tr7-nt-runtime tr7-menu-pointer virtual-query d3d9-lock-rect \
-  tr7-pointer-geometry sdl3
+  tr7-pointer-geometry sdl3 guest-mouse
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done
@@ -404,3 +404,22 @@ stages and uses the translated attribute bindings and vertex constants.
 The shader cache distinguishes each vertex program paired with a
 fixed-function texture-stage state. The earlier loader presented
 uniformly black frames. This patch produced the original frontend menu.
+
+## Menu cursor
+
+Legend draws its own menu cursor. Its window procedure sets the cursor
+from `WM_MOUSEMOVE` client coordinates divided by the monitor size,
+because it creates its window at the monitor size. The back buffer can
+be smaller, and D3D9 stretches it over the client area. Every frame, the
+message loop also passes the `GetCursorPos` result to `SetCursorPos` and
+calls `mouse_event` to request a fresh `WM_MOUSEMOVE`.
+
+Apply `native/wins-guest-mouse.patch` after the SDL3 patch. It posts
+SDL pointer motion, buttons and wheel input to the guest window. It
+maps coordinates through the presented frame onto the guest client
+area. `GetCursorPos` returns the last mapped position. `SetCursorPos`
+skips the host warp when the position is unchanged, so the per-frame
+call does not pull the pointer back. While the menu hook overlay is
+open, its messages keep back-buffer coordinates. Under Xvfb, the
+cursor followed the pointer in the 800×600 window. Hovering
+highlighted the item under the pointer.

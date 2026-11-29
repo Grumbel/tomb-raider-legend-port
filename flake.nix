@@ -59,6 +59,7 @@
             ${./native/wins-d3d9-lock-rect.patch} \
             ${./native/wins-tr7-pointer-geometry.patch}
           git apply ${./native/wins-sdl3.patch}
+          git apply ${./native/wins-guest-mouse.patch}
           runHook postPatch
         '';
 

@@ -1,0 +1,115 @@
+diff --git a/native/wins_gl.zig b/native/wins_gl.zig
+index 46085fd..6324ca1 100644
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -788,4 +788,110 @@ fn pumpInput() void {
+             else => {},
+         }
+     }
++    autoKeys();
++}
++
++// ---- scripted key presses ---------------------------------------------------
++
++/// One `TIME:KEY[:COUNT:INTERVAL]` item of WINS_AUTOKEYS.
++const AutoKey = struct {
++    scancode: sdl.SDL_Scancode,
++    next_ns: u64,
++    interval_ns: u64,
++    remaining: u32,
++    release_ns: u64 = 0,
++};
++var auto_keys: [32]AutoKey = undefined;
++var auto_key_count: usize = 0;
++/// 0 unparsed, 1 active, 2 nothing to do.
++var auto_state: u8 = 0;
++var auto_start_ns: u64 = 0;
++const auto_hold_ns: u64 = 100 * std.time.ns_per_ms;
++
++fn monotonicNs() u64 {
++    var ts: linux.timespec = undefined;
++    _ = linux.clock_gettime(.MONOTONIC, &ts);
++    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
++}
++
++fn secondsNs(text: []const u8) ?u64 {
++    const v = std.fmt.parseFloat(f64, text) catch return null;
++    if (!(v >= 0) or v > 1e6) return null;
++    return @intFromFloat(v * std.time.ns_per_s);
++}
++
++/// WINS_AUTOKEYS presses keys on a schedule, for benchmarks and captures
++/// without a keyboard (the offscreen video driver, Xvfb). Items are separated
++/// by commas: `TIME:KEY` presses KEY TIME seconds after the window opened,
++/// `TIME:KEY:COUNT:INTERVAL` repeats it COUNT times INTERVAL seconds apart.
++/// KEY is an SDL scancode name such as Return, Escape, Space or Up. Each
++/// press lasts 100 ms. Example: `90:Return:8:12`.
++fn parseAutoKeys(spec: []const u8) void {
++    var items = std.mem.tokenizeAny(u8, spec, ", ");
++    while (items.next()) |item| {
++        var fields = std.mem.splitScalar(u8, item, ':');
++        const time = fields.next() orelse continue;
++        const key = fields.next() orelse "";
++        const count_text = fields.next();
++        const interval_text = fields.next();
++        var name: [64:0]u8 = @splat(0);
++        if (key.len == 0 or key.len >= name.len) {
++            std.debug.print("[WINS:GL] WINS_AUTOKEYS: ignoring \"{s}\": expected TIME:KEY[:COUNT:INTERVAL]\n", .{item});
++            continue;
++        }
++        @memcpy(name[0..key.len], key);
++        const scancode = sdl.SDL_GetScancodeFromName(&name);
++        const at = secondsNs(time);
++        const count = if (count_text) |c| std.fmt.parseInt(u32, c, 10) catch 0 else 1;
++        const interval = if (interval_text) |t| secondsNs(t) else @as(?u64, 0);
++        if (scancode == sdl.SDL_SCANCODE_UNKNOWN or at == null or count == 0 or interval == null or (count > 1 and interval.? < 2 * auto_hold_ns)) {
++            std.debug.print("[WINS:GL] WINS_AUTOKEYS: ignoring \"{s}\": expected TIME:KEY[:COUNT:INTERVAL] with an SDL key name and an interval of at least 0.2 s\n", .{item});
++            continue;
++        }
++        if (auto_key_count == auto_keys.len) {
++            std.debug.print("[WINS:GL] WINS_AUTOKEYS: only the first {d} items are used\n", .{auto_keys.len});
++            break;
++        }
++        auto_keys[auto_key_count] = .{ .scancode = scancode, .next_ns = at.?, .interval_ns = interval.?, .remaining = count };
++        auto_key_count += 1;
++    }
++}
++
++fn autoKeyEvent(scancode: sdl.SDL_Scancode, down: bool) void {
++    var ev: sdl.SDL_KeyboardEvent = std.mem.zeroes(sdl.SDL_KeyboardEvent);
++    ev.scancode = scancode;
++    ev.key = sdl.SDL_GetKeyFromScancode(scancode, sdl.SDL_KMOD_NONE, false);
++    ev.down = down;
++    keyboard(ev);
++}
++
++fn autoKeys() void {
++    if (auto_state == 2) return;
++    const now = monotonicNs();
++    if (auto_state == 0) {
++        auto_state = 2;
++        const spec = getenv("WINS_AUTOKEYS") orelse return;
++        parseAutoKeys(std.mem.span(spec));
++        if (auto_key_count == 0) return;
++        auto_state = 1;
++        auto_start_ns = now;
++        std.debug.print("[WINS:GL] WINS_AUTOKEYS: {d} scheduled key item(s)\n", .{auto_key_count});
++    }
++    const t = now - auto_start_ns;
++    var active = false;
++    for (auto_keys[0..auto_key_count]) |*k| {
++        if (k.release_ns != 0 and t >= k.release_ns) {
++            autoKeyEvent(k.scancode, false);
++            k.release_ns = 0;
++        }
++        if (k.remaining != 0 and k.release_ns == 0 and t >= k.next_ns) {
++            std.debug.print("[WINS:GL] autokey {s} at {d:.1} s\n", .{ sdl.SDL_GetScancodeName(k.scancode), @as(f64, @floatFromInt(t)) / std.time.ns_per_s });
++            autoKeyEvent(k.scancode, true);
++            k.release_ns = t + auto_hold_ns;
++            k.remaining -= 1;
++            k.next_ns += k.interval_ns;
++        }
++        if (k.remaining != 0 or k.release_ns != 0) active = true;
++    }
++    if (!active) auto_state = 2;
+ }

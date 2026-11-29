@@ -359,6 +359,16 @@ presenting. The last guest stack trace contains the startup frame
 timing call at `0x0061b3d6`. The fault address was `0x42055556`.
 The main menu still needs visual verification.
 
+## Implicit swap chain
+
+With the in-game fullscreen option (`GraphicsFullscreen` in the saved
+options), Legend creates the device with `Windowed = FALSE` and renders
+through `GetSwapChain(0)` instead of an additional swap chain. WINS
+returned `E_NOTIMPL` there, so the display stayed in an error state and
+the main loop slept in `Sleep(100)` waiting for it to recover, with no
+frame ever presented. `native/wins-implicit-swapchain.patch` returns a
+swap chain whose back buffer and `Present` are the device's own.
+
 ## Monitor and accessibility calls
 
 Apply `native/wins-monitor-startup.patch` after the swap-chain patch.

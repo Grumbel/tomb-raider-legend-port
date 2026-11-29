@@ -41,8 +41,9 @@ The launcher copies legacy options and saves from the previous
 
 Use `--menu-hook PATH` to load an experimental WINS build of the TR7
 menu hook at startup. The `nix run .#with-menu-hook` app uses the
-flake-built MinGW module, which WINS currently rejects with
-`UnsupportedTls`. See the [menu hook build and launch instructions](../external/README.md).
+flake-built MinGW module. It currently stops at `UnresolvedImports`
+and prints the missing WINS APIs in the startup log. See the
+[menu hook build and launch instructions](../external/README.md).
 
 Connect an SDL-compatible gamepad before running `nix run`. The flake
 includes the 32-bit SDL GameController library, which WINS exposes to

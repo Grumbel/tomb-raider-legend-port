@@ -33,8 +33,10 @@ builds and passes the same module to WINS directly from the Nix store.
 nix run .#with-menu-hook -- "/path/to/game"
 ```
 
-The MinGW runtime adds a PE TLS directory. The current WINS loader
-rejects that directory with `UnsupportedTls` during startup.
+WINS reads the MinGW module's PE TLS directory and checks all imports
+before calling any hook code. The current build still stops with
+`UnresolvedImports`. WINS prints the missing CRT, NT and window APIs
+in the startup log.
 
 ## Building with MSVC
 
@@ -62,7 +64,8 @@ the place of upstream's MinHook detour on the Windows startup API.
 
 The menu draws through Dear ImGui's DX9 backend before the engine
 presents and handles F8 through the Win32 window procedure. Loading
-requires imports that WINS can resolve and a PE image without a TLS
-directory. If mapping fails, check the loader diagnostic and inspect
-the artifact with `objdump -p TR7-Menu-Hook.asi`. The full Windows build
-and in-game overlay still need verification.
+requires imports that WINS can resolve. If mapping fails, check the
+loader diagnostic and inspect the artifact with
+`objdump -p TR7-Menu-Hook.asi`. WINS allocates a separate TLS block for
+the hook and runs its TLS callbacks before DLL attach. The in-game
+overlay still needs verification.

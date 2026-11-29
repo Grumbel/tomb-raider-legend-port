@@ -90,3 +90,15 @@ C would gain little: the Zig code already works, and the hard work is
 in the Win32 and D3D9 behaviour, not the language. A reasonable time to
 extract is when the command-queue rewrite starts, because that touches
 most of the D3D9 code anyway.
+
+## OpenGL or Vulkan
+
+OpenGL 4.6 is enough for a 2006 Direct3D 9 game. 1,600 draws a frame is
+light work for radeonsi. The 7.5 µs per draw comes from how the
+translator feeds the driver, not from OpenGL itself. Persistent mapped
+buffers, cached state and a command queue fix that in OpenGL as well.
+A Vulkan backend would be a new translator the size of DXVK's D3D9 part.
+That is far more work than the fixes above. Reconsider Vulkan only if
+OpenGL blocks a needed feature. The most likely case is VR: SteamVR's
+OpenXR runtime on Linux supports Vulkan best. Test
+`XR_KHR_opengl_enable` early in VR stage 1 (see [vr.md](vr.md)).

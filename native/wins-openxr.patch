@@ -72,10 +72,10 @@ index 253c6b4..d090fd6 100644
      sdl.SDL_Quit();
 diff --git a/native/wins_xr.zig b/native/wins_xr.zig
 new file mode 100644
-index 0000000..af74522
+index 0000000..ba29496
 --- /dev/null
 +++ b/native/wins_xr.zig
-@@ -0,0 +1,596 @@
+@@ -0,0 +1,610 @@
 +// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 +//! WINS_XR: show the presented image in an OpenXR headset, as a quad layer
 +//! (a virtual screen) in front of the viewer. Under WINS_STEREO each eye's
@@ -396,11 +396,10 @@ index 0000000..af74522
 +    inline for (std.meta.fields(Fns)) |f| {
 +        var p: ?*const anyopaque = null;
 +        if (gipa(instance, f.name ++ "", &p) < 0 or p == null) {
-+            if (instance != 0 or comptime std.mem.eql(u8, f.name, "xrCreateInstance")) {
-+                std.debug.print("[WINS:XR] the runtime has no " ++ f.name ++ "\n", .{});
-+                return false;
-+            }
-+        } else @field(x, f.name) = @ptrCast(p.?);
++            std.debug.print("[WINS:XR] the runtime has no " ++ f.name ++ "\n", .{});
++            return false;
++        }
++        @field(x, f.name) = @ptrCast(p.?);
 +    }
 +    return true;
 +}
@@ -458,7 +457,22 @@ index 0000000..af74522
 +        std.debug.print("[WINS:XR] the loader has no xrGetInstanceProcAddr\n", .{});
 +        return false;
 +    });
-+    if (!loadFns(gipa, 0)) return false;
++    // Only the global functions may be queried without an instance.
++    var create_fn: ?*const anyopaque = null;
++    if (gipa(0, "xrCreateInstance", &create_fn) < 0 or create_fn == null) {
++        std.debug.print("[WINS:XR] the loader has no xrCreateInstance\n", .{});
++        return false;
++    }
++    x.xrCreateInstance = @ptrCast(create_fn.?);
++    // SteamVR's vrclient.so links libuuid.so.1 and looks for libvulkan.so.1
++    // by name; NixOS has neither on the default search path (without the
++    // Vulkan loader xrCreateInstance fails with XR_ERROR_RUNTIME_FAILURE).
++    // Load both from winrun32's RUNPATH first: a loaded library is found by
++    // its name. libGL and libEGL are loaded already for the window.
++    inline for (.{ "libuuid.so.1", "libvulkan.so.1" }) |name| {
++        if (dlopen(name, 0x102) == null) // RTLD_NOW | RTLD_GLOBAL
++            std.debug.print("[WINS:XR] cannot preload " ++ name ++ ": {s}\n", .{dlerror() orelse "?"});
++    }
 +
 +    var app: ApplicationInfo = .{
 +        .applicationName = @splat(0),

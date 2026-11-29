@@ -59,6 +59,15 @@ to it. The OpenXR loader looks for `active_runtime.i686.json` first.
 When that file is missing and `active_runtime.json` links to SteamVR,
 the launcher sets `XR_RUNTIME_JSON` to the 32-bit manifest next to it.
 
+`vrclient.so` links `libuuid.so.1` and looks for `libvulkan.so.1` by
+name. NixOS has no 32-bit copy of either on the default search path.
+Without libuuid the loader skips the manifest (`-51`); without the
+Vulkan loader `xrCreateInstance` fails with `-2`. winrun32 has both in
+its RUNPATH and loads them before it creates the instance, since a
+loaded library is found by its name (the FA-18 Interceptor port does
+the same). SteamVR's own log for the session is the place to look when
+the runtime refuses something.
+
 The runtime takes the OpenGL context through GLX
 (`XR_KHR_opengl_enable` on Xlib), so `WINS_XR` makes SDL use its X11
 driver unless `SDL_VIDEO_DRIVER` says otherwise. On Wayland this runs

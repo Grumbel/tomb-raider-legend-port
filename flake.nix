@@ -96,6 +96,8 @@
               pkgs32.libglvnd
               pkgs32.libpulseaudio
               pkgs32.openxr-loader
+              pkgs32.libuuid.lib
+              pkgs32.vulkan-loader
               pkgs32.sdl3.lib
             ]} \
             "$out/bin/winrun32"

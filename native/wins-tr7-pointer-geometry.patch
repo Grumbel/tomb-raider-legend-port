@@ -1,0 +1,180 @@
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -537,6 +537,83 @@
+     }
+ }
+ 
++pub const Presentation = struct {
++    left: i32,
++    top: i32,
++    width: u32,
++    height: u32,
++    source_width: u32,
++    source_height: u32,
++
++    fn project(self: Presentation, x: i32, y: i32) [2]i32 {
++        return .{
++            @intCast(@divFloor((@as(i64, x) - self.left) * self.source_width, self.width)),
++            @intCast(@divFloor((@as(i64, y) - self.top) * self.source_height, self.height)),
++        };
++    }
++};
++
++// Render-thread state. Use the very same rectangle for blitting and input.
++var presentation: ?Presentation = null;
++
++fn presentationRect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32, fit: bool) Presentation {
++    var w = dst_w;
++    var h = dst_h;
++    if (fit) {
++        w = @intCast(@min(w, @max(1, @as(u64, h) * src_w / src_h)));
++        h = @intCast(@min(h, @max(1, @as(u64, w) * src_h / src_w)));
++    }
++    return .{
++        .left = @intCast((dst_w - w) / 2),
++        .top = @intCast((dst_h - h + 1) / 2),
++        .width = w,
++        .height = h,
++        .source_width = src_w,
++        .source_height = src_h,
++    };
++}
++
++pub fn setPresentation(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) Presentation {
++    const rect = presentationRect(src_w, src_h, dst_w, dst_h, fullscreen);
++    presentation = rect;
++    return rect;
++}
++
++fn menuPointerJob(raw: ?*anyopaque) void {
++    const out: *?[2]i32 = @ptrCast(@alignCast(raw.?));
++    const rect = presentation orelse return;
++    var root: c_ulong = undefined;
++    var child: c_ulong = undefined;
++    var root_x: c_int = undefined;
++    var root_y: c_int = undefined;
++    var x: c_int = undefined;
++    var y: c_int = undefined;
++    var mask: c_uint = undefined;
++    if (xlib.XQueryPointer(g_display, g_window, &root, &child, &root_x, &root_y, &x, &y, &mask) != 0)
++        out.* = rect.project(x, y);
++}
++
++pub fn getMenuPointer() ?[2]i32 {
++    if (g_state.load(.acquire) != 1) return null;
++    var point: ?[2]i32 = null;
++    run(&menuPointerJob, &point);
++    return point;
++}
++
++test "project X11 pointer coordinates into the presented back buffer" {
++    const five_four = presentationRect(800, 600, 1280, 1024, true);
++    try std.testing.expectEqual([2]i32{ 0, 0 }, five_four.project(0, 32));
++    try std.testing.expectEqual([2]i32{ 400, 300 }, five_four.project(640, 512));
++    try std.testing.expectEqual([2]i32{ 0, -1 }, five_four.project(0, 31));
++
++    const odd_pillar = presentationRect(800, 600, 1201, 600, true);
++    try std.testing.expectEqual([2]i32{ 0, 0 }, odd_pillar.project(200, 0));
++    try std.testing.expectEqual([2]i32{ 800, 600 }, odd_pillar.project(1000, 600));
++
++    const stretched = presentationRect(800, 600, 1280, 720, false);
++    try std.testing.expectEqual([2]i32{ 400, 300 }, stretched.project(640, 360));
++}
++
+ const PointerJob = struct {
+     x: i32,
+     y: i32,
+@@ -608,17 +685,19 @@
+         const mask = @as(c_uint, 1) << @intCast(7 + ev.detail);
+         if (down) state |= mask else state &= ~mask;
+     }
++    const rect = presentation orelse return;
++    const point = rect.project(ev.x, ev.y);
+     const buttons = pointerKeyFlags(state);
+     const release: u32 = @intFromBool(!down);
+     switch (ev.detail) {
+-        1 => user32.hostMouse(0x0201 + release, buttons, 0, ev.x, ev.y),
+-        2 => user32.hostMouse(0x0207 + release, buttons, 0, ev.x, ev.y),
+-        3 => user32.hostMouse(0x0204 + release, buttons, 0, ev.x, ev.y),
++        1 => user32.hostMouse(0x0201 + release, buttons, 0, point[0], point[1]),
++        2 => user32.hostMouse(0x0207 + release, buttons, 0, point[0], point[1]),
++        3 => user32.hostMouse(0x0204 + release, buttons, 0, point[0], point[1]),
+         4, 5 => if (down) user32.hostMouse(0x020a, buttons,
+             @bitCast(@as(i16, if (ev.detail == 4) 120 else -120)), ev.x_root, ev.y_root),
+         6, 7 => if (down) user32.hostMouse(0x020e, buttons,
+             @bitCast(@as(i16, if (ev.detail == 7) 120 else -120)), ev.x_root, ev.y_root),
+-        8, 9 => user32.hostMouse(0x020b + release, buttons, @intCast(ev.detail - 7), ev.x, ev.y),
++        8, 9 => user32.hostMouse(0x020b + release, buttons, @intCast(ev.detail - 7), point[0], point[1]),
+         else => {},
+     }
+ }
+@@ -680,8 +759,12 @@
+                 }
+             },
+             6 => {
+-                if (menuPointerMode())
+-                    user32.hostMouse(0x0200, pointerKeyFlags(ev.state), 0, ev.x, ev.y);
++                if (menuPointerMode()) {
++                    if (presentation) |rect| {
++                        const point = rect.project(ev.x, ev.y);
++                        user32.hostMouse(0x0200, pointerKeyFlags(ev.state), 0, point[0], point[1]);
++                    }
++                }
+                 if (g_have_last) input.mouseMove(ev.x - g_last_x, ev.y - g_last_y);
+                 g_last_x = ev.x;
+                 g_last_y = ev.y;
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -1930,20 +1930,15 @@
+ 
+ fn blitToWindow(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) void {
+     const gl = &host.gl;
+-    var w = dst_w;
+-    var h = dst_h;
+-    if (host.fullscreen) {
+-        // Fit the guest aspect ratio to the actual fullscreen drawable.
+-        w = @min(w, @max(1, @as(u32, @intCast(@as(u64, h) * src_w / src_h))));
+-        h = @min(h, @max(1, @as(u32, @intCast(@as(u64, w) * src_h / src_w))));
+-        if (w != dst_w or h != dst_h) {
+-            gl.glClearColor(0, 0, 0, 1);
+-            gl.glClear(0x4000);
+-        }
++    const rect = host.setPresentation(src_w, src_h, dst_w, dst_h);
++    if (rect.width != dst_w or rect.height != dst_h) {
++        gl.glClearColor(0, 0, 0, 1);
++        gl.glClear(0x4000);
+     }
+-    const x: i32 = @intCast((dst_w - w) / 2);
+-    const y: i32 = @intCast((dst_h - h) / 2);
+-    gl.glBlitFramebuffer(0, 0, @intCast(src_w), @intCast(src_h), x, y + @as(i32, @intCast(h)), x + @as(i32, @intCast(w)), y, 0x4000, 0x2601);
++    // The presentation rectangle uses X11's top-left origin; GL uses bottom-left.
++    const y: i32 = @as(i32, @intCast(dst_h)) - rect.top;
++    gl.glBlitFramebuffer(0, 0, @intCast(src_w), @intCast(src_h), rect.left, y,
++        rect.left + @as(i32, @intCast(rect.width)), y - @as(i32, @intCast(rect.height)), 0x4000, 0x2601);
+ }
+ 
+ fn presentJob(raw: ?*anyopaque) void {
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -5644,6 +5644,13 @@
+     if (enabled == 0) user32_mod.hostMouseLeave();
+ }
+ 
++fn WinsGetMenuPointer(result: ?*user32_mod.POINT) callconv(W) i32 {
++    const out = result orelse return 0;
++    const position = host_pointer.getMenuPointer() orelse return 0;
++    out.* = .{ .x = position[0], .y = position[1] };
++    return 1;
++}
++
+ fn GetCursorPos(result: ?*user32_mod.POINT) callconv(W) i32 {
+     const point = result orelse return 0;
+     const position = host_pointer.getPointer() orelse return 0;
+@@ -6591,6 +6598,7 @@
+         if (std.mem.eql(u8, name, "SystemParametersInfoA")) return @ptrCast(&SystemParametersInfoA);
+         if (std.mem.eql(u8, name, "MonitorFromWindow")) return @ptrCast(&MonitorFromWindow);
+         if (std.mem.eql(u8, name, "GetMonitorInfoA")) return @ptrCast(&GetMonitorInfoA);
++        if (std.mem.eql(u8, name, "WinsGetMenuPointer")) return @ptrCast(&WinsGetMenuPointer);
+         if (std.mem.eql(u8, name, "WinsSetMenuPointerMode")) return @ptrCast(&WinsSetMenuPointerMode);
+         if (std.mem.eql(u8, name, "GetCursorPos")) return @ptrCast(&GetCursorPos);
+         if (std.mem.eql(u8, name, "SetCursorPos")) return @ptrCast(&SetCursorPos);

@@ -60,6 +60,24 @@ void Menu::OnPresent()
 	ImGui_ImplDX9_NewFrame();
 	ImGui_ImplWin32_NewFrame();
 
+#ifdef TR7_WINS
+	// The guest HWND can still have the setup dimensions. The overlay
+	// renders and receives pointer coordinates in the actual target pixels.
+	auto& io = ImGui::GetIO();
+	auto device = cdc::PCDeviceManager::GetInstance()->GetD3DDevice();
+	IDirect3DSurface9* target = nullptr;
+	if (device && SUCCEEDED(device->GetRenderTarget(0, &target)))
+	{
+		D3DSURFACE_DESC desc;
+		if (SUCCEEDED(target->GetDesc(&desc)))
+			io.DisplaySize = ImVec2(static_cast<float>(desc.Width), static_cast<float>(desc.Height));
+		target->Release();
+	}
+	POINT point;
+	if (m_focus && MouseHook::GetPosition(point))
+		io.AddMousePosEvent(static_cast<float>(point.x), static_cast<float>(point.y));
+#endif
+
 	ImGui::NewFrame();
 
 	// Draw the menu

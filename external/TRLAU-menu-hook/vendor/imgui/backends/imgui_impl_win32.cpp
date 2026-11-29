@@ -323,6 +323,7 @@ static void ImGui_ImplWin32_UpdateKeyModifiers(ImGuiIO& io)
     io.AddKeyEvent(ImGuiMod_Super, IsVkDown(VK_LWIN) || IsVkDown(VK_RWIN));
 }
 
+#ifndef TR7_WINS
 static void ImGui_ImplWin32_UpdateMouseData(ImGuiIO& io)
 {
     ImGui_ImplWin32_Data* bd = ImGui_ImplWin32_GetBackendData(io);
@@ -350,6 +351,8 @@ static void ImGui_ImplWin32_UpdateMouseData(ImGuiIO& io)
         }
     }
 }
+
+#endif
 
 // Gamepad navigation mapping
 static void ImGui_ImplWin32_UpdateGamepads(ImGuiIO& io)
@@ -428,7 +431,9 @@ void    ImGui_ImplWin32_NewFrame()
     bd->Time = current_time;
 
     // Update OS mouse position
+#ifndef TR7_WINS
     ImGui_ImplWin32_UpdateMouseData(io);
+#endif
 
     // Process workarounds for known Windows key handling issues
     ImGui_ImplWin32_ProcessKeyEventsWorkarounds(io);

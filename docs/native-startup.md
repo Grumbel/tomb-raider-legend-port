@@ -106,7 +106,8 @@ for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com
   mixed-vertex-texturing swapchain-profile render-profile render-affinity \
   legend-resolution thread-start-abi fullscreen legend-persistence \
   registry-fast-write tr7-menu-hook tr7-menu-imports tr7-menu-crt \
-  tr7-nt-runtime tr7-menu-pointer virtual-query d3d9-lock-rect
+  tr7-nt-runtime tr7-menu-pointer virtual-query d3d9-lock-rect \
+  tr7-pointer-geometry
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

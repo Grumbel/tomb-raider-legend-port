@@ -10,7 +10,7 @@
 #include "file/HookFileSystem.h"
 #include "file/MultiFileSystem.h"
 
-static cdc::FileSystem* CreateHookFileSystem()
+static HookFileSystem* CreateHookFileSystem()
 {
 	auto fileSystem = new HookFileSystem(*(cdc::FileSystem**)GET_ADDRESS(0x10E58C0, 0x838890, 0x9CE27C));
 
@@ -20,6 +20,30 @@ static cdc::FileSystem* CreateHookFileSystem()
 // Hooks
 static bool(*s_InitPatchArchive)(const char*);
 static void(*s_InitArchive)();
+
+#ifdef TR7_WINS
+static void(*s_ShutdownArchive)();
+static cdc::FileSystem* s_originalFileSystem;
+static HookFileSystem* s_hookFileSystem;
+static MultiFileSystem* s_multiFileSystem;
+
+static void ShutdownArchive()
+{
+	if (s_multiFileSystem)
+	{
+		// The game expects an MSVC scalar deleting destructor. Restore its
+		// archive and destroy the MinGW objects within the module that owns them.
+		*(cdc::FileSystem**)0x10E58BC = s_originalFileSystem;
+		delete s_multiFileSystem;
+		delete s_hookFileSystem;
+		s_multiFileSystem = nullptr;
+		s_hookFileSystem = nullptr;
+		s_originalFileSystem = nullptr;
+	}
+
+	s_ShutdownArchive();
+}
+#endif
 
 static bool InitPatchArchive(const char* name)
 {
@@ -44,10 +68,17 @@ static void InitArchive()
 	// Create our hook file system and multi file system
 	auto fileSystem = CreateHookFileSystem();
 	auto multiFileSystem = new MultiFileSystem();
+	auto originalFileSystem = GetFS();
 
 	// Add the hook and original file system
 	multiFileSystem->Add(fileSystem);
-	multiFileSystem->Add(GetFS());
+	multiFileSystem->Add(originalFileSystem);
+
+#ifdef TR7_WINS
+	s_originalFileSystem = originalFileSystem;
+	s_hookFileSystem = fileSystem;
+	s_multiFileSystem = multiFileSystem;
+#endif
 
 	// Overwrite the original file system with ours
 	*(cdc::FileSystem**)GET_ADDRESS(0x10E58BC, 0x83888C, 0x9CE278) = multiFileSystem;
@@ -56,7 +87,14 @@ static void InitArchive()
 // Initialize the mod loader and insert all hooks
 ModLoader::ModLoader()
 {
-#ifndef TR8
+#if defined(TR7_WINS)
+	// Only install the archive wrapper if its matching teardown is active.
+	if (MH_CreateHook((void*)0x45C6D0, ShutdownArchive, (void**)&s_ShutdownArchive) == MH_OK &&
+		MH_EnableHook((void*)0x45C6D0) == MH_OK)
+	{
+		MH_CreateHook((void*)0x45C670, InitArchive, (void**)&s_InitArchive);
+	}
+#elif !defined(TR8)
 	MH_CreateHook((void*)GET_ADDRESS(0x45C670, 0x45F5B0, 0x473840), InitArchive, (void**)&s_InitArchive);
 #else
 	MH_CreateHook((void*)0x478930, InitPatchArchive, (void**)&s_InitPatchArchive);

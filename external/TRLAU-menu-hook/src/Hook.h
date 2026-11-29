@@ -23,7 +23,7 @@ private:
 public:
 	Hook();
 
-	void Initialize();
+	bool Initialize();
 	void OnDevice();
 
 	// These need to be defined here, else the linker becomes angry

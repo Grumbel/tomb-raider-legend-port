@@ -12,6 +12,7 @@ On x86-64 Linux with flakes enabled and an X11 or XWayland session:
 ```sh
 nix build
 nix run
+nix run . -- --help
 nix run . -- --resolution 1920x1080
 nix run . -- --fullscreen --resolution 1920x1080
 nix run . -- "/path/to/Tomb Raider - Legend"
@@ -37,6 +38,9 @@ Options (`wins_reg.bin`) use
 `${XDG_CONFIG_HOME:-$HOME/.config}/tomb-raider-legend`.
 The launcher copies legacy options and saves from the previous
 `XDG_DATA_HOME` location without overwriting files in the new locations.
+
+Use `--menu-hook PATH` to load an experimental WINS build of the TR7
+menu hook at startup. See the [menu hook build instructions](../external/README.md).
 
 Connect an SDL-compatible gamepad before running `nix run`. The flake
 includes the 32-bit SDL GameController library, which WINS exposes to
@@ -98,7 +102,7 @@ for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com
   additional-swapchain monitor-startup pointer-startup tr7-resource-code \
   mixed-vertex-texturing swapchain-profile render-profile render-affinity \
   legend-resolution thread-start-abi fullscreen legend-persistence \
-  registry-fast-write
+  registry-fast-write tr7-menu-hook
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

@@ -50,22 +50,26 @@ Hook::Hook() : m_menu(nullptr), m_modules()
 {
 }
 
-void Hook::Initialize()
+bool Hook::Initialize()
 {
-	// Register all modules
-	RegisterModules();
-
 #ifndef TR8
-	auto match = hook::pattern("A1 ? ? ? ? 8B 0D ? ? ? ? 68 ? ? ? ? 50 E8").count(1);
+	auto match = hook::pattern("A1 ? ? ? ? 8B 0D ? ? ? ? 68 ? ? ? ? 50 E8");
+	if (match.size() != 1) return false;
 	s_deviceManager = *match.get_first<void*>(7);
 #else
-	auto match = hook::pattern("8B 0D ? ? ? ? 8B 01 8B 15 ? ? ? ? 8B 00 68").count(1);
+	auto match = hook::pattern("8B 0D ? ? ? ? 8B 01 8B 15 ? ? ? ? 8B 00 68");
+	if (match.size() != 1) return false;
 	s_deviceManager = *match.get_first<void*>(2);
 #endif
 
+	// Register all modules before enabling their hooks.
+	RegisterModules();
+
 	// Create the initial hook
-	MH_CreateHook(match.get_first(), D3D_Init, (void**)&s_D3D_Init);
-	MH_EnableHook(MH_ALL_HOOKS);
+	if (MH_CreateHook(match.get_first(), D3D_Init, (void**)&s_D3D_Init) != MH_OK)
+		return false;
+
+	return MH_EnableHook(MH_ALL_HOOKS) == MH_OK;
 }
 
 void Hook::PostInitialize()

@@ -1,0 +1,68 @@
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -1932,6 +1932,7 @@
+ }
+ 
+ fn GetStartupInfoA(lpStartupInfo: ?*anyopaque) callconv(W) void {
++    startTr7MenuHook();
+     if (lpStartupInfo) |si| {
+         const bytes: [*]u8 = @ptrCast(si);
+         @memset(bytes[0..68], 0);
+@@ -3502,6 +3503,43 @@
+     return resolveImport(dll, symbol);
+ }
+ 
++const Tr7MenuHook = struct {
++    image: legacy_dll.Image,
++    initialize: *const fn () callconv(.c) i32,
++};
++var pending_tr7_menu_hook: ?Tr7MenuHook = null;
++
++fn mapTr7MenuHook(path: []const u8) !Tr7MenuHook {
++    const allocator = std.heap.page_allocator;
++    const file = try std.Io.Dir.cwd().readFileAlloc(g_io, path, allocator, .limited(64 * 1024 * 1024));
++    defer allocator.free(file);
++
++    const image = try legacy_dll.map(file, resolveDllImport);
++    errdefer image.deinit();
++    const initialize = try image.find("InitializeTr7MenuHook") orelse return error.MissingInitializeTr7MenuHook;
++    return .{ .image = image, .initialize = @ptrCast(initialize) };
++}
++
++fn startTr7MenuHook() void {
++    const hook = pending_tr7_menu_hook orelse return;
++    pending_tr7_menu_hook = null;
++
++    // Legend's CRT calls GetStartupInfoA on the guest stack before device init.
++    const base = @intFromPtr(hook.image.bytes.ptr);
++    if (hook.image.entry != 0) {
++        const attach: *const fn (usize, u32, usize) callconv(W) i32 = @ptrFromInt(base + hook.image.entry);
++        if (attach(base, 1, 0) == 0) {
++            std.debug.print("[WINS:TR7 menu hook] DLL process attach failed.\n", .{});
++            linux.exit_group(1);
++        }
++    }
++    if (hook.initialize() == 0) {
++        std.debug.print("[WINS:TR7 menu hook] Initialization failed.\n", .{});
++        linux.exit_group(1);
++    }
++    std.debug.print("[WINS:TR7 menu hook] Initialized at 0x{x}\n", .{base});
++}
++
+ fn loadLegacySteam(request: [*:0]const u8) usize {
+     if (legacy_steam) |image| return @intFromPtr(image.bytes.ptr);
+     var path_buffer: [512]u8 = undefined;
+@@ -6002,6 +6040,13 @@
+     };
+     if (!std.mem.eql(u8, &digest, &expected)) return;
+     patchTr7Resolution(image);
++    if (getenv("WINS_TR7_MENU_HOOK")) |raw| {
++        const path = std.mem.sliceTo(raw, 0);
++        pending_tr7_menu_hook = mapTr7MenuHook(path) catch |err| {
++            std.debug.print("[WINS:TR7 menu hook] {s}: {s}\n", .{ path, @errorName(err) });
++            linux.exit_group(1);
++        };
++    }
+     for ([_]usize{ 0x000643e1, 0x0006455d }) |rva| {
+         const operand = image[rva + 1 ..][0..4];
+         const next = 0x00400000 + rva + 5;

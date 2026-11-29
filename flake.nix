@@ -52,7 +52,8 @@
             ${./native/wins-thread-start-abi.patch} \
             ${./native/wins-fullscreen.patch} \
             ${./native/wins-legend-persistence.patch} \
-            ${./native/wins-registry-fast-write.patch}
+            ${./native/wins-registry-fast-write.patch} \
+            ${./native/wins-tr7-menu-hook.patch}
           runHook postPatch
         '';
 
@@ -87,33 +88,74 @@
         name = "tomb-raider-legend";
         runtimeInputs = [ pkgs.coreutils ];
         text = ''
-          usage='Usage: tomb-raider-legend [--fullscreen] [--resolution WIDTHxHEIGHT] [GAME_DIRECTORY]'
+          usage='Usage: tomb-raider-legend [OPTIONS] [GAME_DIRECTORY]'
           while (( $# )); do
             case "$1" in
-              --help)
-                printf '%s\n' "$usage"
-                printf 'Run the older Tomb Raider: Legend 1.2 installation in X11.\n'
+              -h|--help)
+                cat <<'HELP'
+          Usage: tomb-raider-legend [OPTIONS] [GAME_DIRECTORY]
+
+          Run the older Tomb Raider: Legend 1.2 PC release on Linux
+          using WINS. An X11 or XWayland session is required.
+
+          Options:
+            --fullscreen                 Cover the monitor at its current mode.
+            --resolution WIDTHxHEIGHT    Set the internal render resolution.
+                                          Default: 800x600. Width: 640-4096.
+                                          Height: 480-4096.
+            --menu-hook PATH             Load an experimental WINS build of
+                                          TR7-Menu-Hook.asi. Disabled by default.
+                                          Press F8 to toggle menu focus.
+            -h, --help                   Show this help and exit.
+            --                           End option parsing.
+
+          GAME_DIRECTORY must contain trl.exe, binkw32.dll and the original
+          game data. If omitted, it defaults to:
+            ~/games/TombRaiderLegend/drive_c/Program Files/Tomb Raider - Legend
+
+          Options are stored under ''${XDG_CONFIG_HOME:-$HOME/.config}/tomb-raider-legend.
+          Saves are stored under ''${XDG_STATE_HOME:-$HOME/.local/state}/tomb-raider-legend.
+
+          Examples:
+            nix run . -- --fullscreen --resolution 1920x1080
+            nix run . -- --menu-hook ./TR7-Menu-Hook.asi "/path/to/game"
+
+          Build the hook with Premake's --with-wins option and the TR7
+          Release configuration. See external/README.md for details.
+          HELP
                 exit 0
+                ;;
+              --menu-hook)
+                if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then
+                  printf 'Expected a module path after --menu-hook.\n%s\n' "$usage" >&2
+                  exit 2
+                fi
+                if ! WINS_TR7_MENU_HOOK=$(realpath -e -- "$2") || [[ ! -f "$WINS_TR7_MENU_HOOK" || ! -r "$WINS_TR7_MENU_HOOK" ]]; then
+                  printf 'Cannot read menu-hook module: %s\n' "$2" >&2
+                  exit 1
+                fi
+                export WINS_TR7_MENU_HOOK
+                shift 2
                 ;;
               --fullscreen)
                 export WINS_FULLSCREEN=1
                 shift
                 ;;
               --resolution)
-                if (( $# < 2 )); then
-                  printf '%s\n' "$usage" >&2
+                if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then
+                  printf 'Expected WIDTHxHEIGHT after --resolution.\n%s\n' "$usage" >&2
                   exit 2
                 fi
                 export WINS_TR7_RESOLUTION="$2"
                 shift 2
                 ;;
               --) shift; break ;;
-              -*) printf '%s\n' "$usage" >&2; exit 2 ;;
+              -*) printf 'Unknown option: %s\n%s\n' "$1" "$usage" >&2; exit 2 ;;
               *) break ;;
             esac
           done
           if (( $# > 1 )); then
-            printf '%s\n' "$usage" >&2
+            printf 'Expected at most one game directory.\n%s\n' "$usage" >&2
             exit 2
           fi
 

@@ -1,4 +1,9 @@
 newoption {
+    trigger = "with-wins",
+    description = "Export an explicit startup entry point for the WINS TR7 loader"
+}
+
+newoption {
     trigger = "with-tests",
     description = "Include the tests project"
 }
@@ -42,6 +47,11 @@ project "TRAE-menu-hook"
     filter "platforms:TR7"
         defines { "TR7" }
         targetname "TR7-Menu-Hook"
+
+    if _OPTIONS["with-wins"] then
+        defines { "TR7_WINS" }
+        staticruntime "On"
+    end
 
     filter "platforms:TRAE"
         defines { "TRAE" }

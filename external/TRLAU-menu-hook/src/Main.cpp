@@ -3,6 +3,15 @@
 
 #include "Hook.h" 
 
+#ifdef TR7_WINS
+extern "C" __declspec(dllexport) BOOL __cdecl InitializeTr7MenuHook()
+{
+	if (MH_Initialize() != MH_OK)
+		return FALSE;
+
+	return Hook::GetInstance().Initialize() ? TRUE : FALSE;
+}
+#else
 static void* s_target = nullptr;
 static void (WINAPI* s_GetStartupInfoA)(LPSTARTUPINFOA);
 
@@ -34,12 +43,16 @@ static void Initialize()
 	MH_EnableHook(MH_ALL_HOOKS);
 }
 
+#endif
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 {
 	switch (fdwReason)
 	{
 		case DLL_PROCESS_ATTACH:
+#ifndef TR7_WINS
 			Initialize();
+#endif
 
 			break;
 		case DLL_THREAD_ATTACH:

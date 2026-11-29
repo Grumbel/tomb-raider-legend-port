@@ -67,6 +67,7 @@
           git apply ${./native/wins-d3d9-buffer-objects.patch}
           git apply ${./native/wins-d3d9-state-cache.patch}
           git apply ${./native/wins-openxr.patch}
+          git apply ${./native/wins-show-cursor.patch}
           runHook postPatch
         '';
 

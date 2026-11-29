@@ -1,5 +1,17 @@
 {
   "nodes": {
+    "menu-hook": {
+      "flake": false,
+      "locked": {
+        "path": "./external",
+        "type": "path"
+      },
+      "original": {
+        "path": "./external",
+        "type": "path"
+      },
+      "parent": []
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795745122,
@@ -18,6 +30,7 @@
     },
     "root": {
       "inputs": {
+        "menu-hook": "menu-hook",
         "nixpkgs": "nixpkgs",
         "wins": "wins"
       }

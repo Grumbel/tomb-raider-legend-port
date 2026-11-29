@@ -35,6 +35,20 @@ path to the launcher to enable the experimental integration.
 nix run . -- --menu-hook ./TR7-Menu-Hook.asi "/path/to/game"
 ```
 
+To include the module in a Nix launcher, put `TR7-Menu-Hook.asi` in a
+directory of its own and supply that directory as the flake input.
+Nix copies the directory into the store and the app enables the module
+automatically.
+
+```sh
+nix run .#with-menu-hook \
+  --override-input menu-hook path:/path/to/module-dir -- "/path/to/game"
+```
+
+Use the same override with `nix build .#with-menu-hook` to build a
+reusable launcher. The flake expects an MSVC-built module. Its default
+app still supports passing the module directly with `--menu-hook PATH`.
+
 The launcher accepts the older Legend 1.2 executable, in which the
 upstream TR7 device-init and Present signatures each match once in
 `.text`, at preferred virtual addresses `0x00413d90` and `0x00eca2d0`.

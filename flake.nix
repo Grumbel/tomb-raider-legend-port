@@ -4,13 +4,17 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    menu-hook = {
+      url = "path:./external";
+      flake = false;
+    };
     wins = {
       url = "github:DannyBaanks/WINS/eeb035fa3bbaae4d0f301478f097bb09a7640b99";
       flake = false;
     };
   };
 
-  outputs = { nixpkgs, wins, ... }:
+  outputs = { nixpkgs, wins, menu-hook, ... }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
@@ -225,16 +229,38 @@
           ${winrun32}/bin/winrun32 --run --ignore-missing-imports "$stage/trl.exe"
         '';
       };
+      hookModule = "${menu-hook}/TR7-Menu-Hook.asi";
+      withMenuHook = pkgs.writeShellApplication {
+        name = "tomb-raider-legend-with-menu-hook";
+        text =
+          if builtins.pathExists hookModule then ''
+            exec ${legend}/bin/tomb-raider-legend --menu-hook "${hookModule}" "$@"
+          ''
+          else ''
+            printf '%s\n' \
+              'Provide a directory containing a WINS build of TR7-Menu-Hook.asi.' \
+              'nix run .#with-menu-hook --override-input menu-hook path:/path/to/module-dir -- "/path/to/game"' >&2
+            exit 1
+          '';
+      };
     in
     {
       packages.${system} = {
         default = legend;
         inherit winrun32;
+        with-menu-hook = withMenuHook;
       };
-      apps.${system}.default = {
-        type = "app";
-        program = "${legend}/bin/tomb-raider-legend";
-        meta.description = "Run the older Tomb Raider: Legend 1.2 installation";
+      apps.${system} = {
+        default = {
+          type = "app";
+          program = "${legend}/bin/tomb-raider-legend";
+          meta.description = "Run the older Tomb Raider: Legend 1.2 installation";
+        };
+        with-menu-hook = {
+          type = "app";
+          program = "${withMenuHook}/bin/tomb-raider-legend-with-menu-hook";
+          meta.description = "Run Legend 1.2 with a supplied TR7 menu hook module";
+        };
       };
     };
 }

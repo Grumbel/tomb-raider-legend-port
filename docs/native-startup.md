@@ -40,7 +40,9 @@ The launcher copies legacy options and saves from the previous
 `XDG_DATA_HOME` location without overwriting files in the new locations.
 
 Use `--menu-hook PATH` to load an experimental WINS build of the TR7
-menu hook at startup. See the [menu hook build instructions](../external/README.md).
+menu hook at startup. To include a built module in the Nix launcher,
+use the `with-menu-hook` app with a `menu-hook` input override. See the
+[menu hook build and launch instructions](../external/README.md).
 
 Connect an SDL-compatible gamepad before running `nix run`. The flake
 includes the 32-bit SDL GameController library, which WINS exposes to

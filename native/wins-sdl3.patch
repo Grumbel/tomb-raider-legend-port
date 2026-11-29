@@ -1348,7 +1348,22 @@ diff --git a/native/winrun32.zig b/native/winrun32.zig
 diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
 --- a/native/wins_d3d9_gl.zig
 +++ b/native/wins_d3d9_gl.zig
-@@ -1201,12 +1201,9 @@
+@@ -1053,4 +1053,14 @@
+     prof_frames = 0;
+     prof_draws = 0;
+     prof_ns = @splat(0);
++}
++
++fn indexBounds(comptime Index: type, indices: [*]align(1) const Index, count: usize) [2]u32 {
++    var lo: Index = std.math.maxInt(Index);
++    var hi: Index = 0;
++    for (indices[0..count]) |index| {
++        lo = @min(lo, index);
++        hi = @max(hi, index);
++    }
++    return .{ lo, hi };
+ }
+@@ -1222,12 +1232,16 @@
          const width: u64 = if (fmt == d3d.D3DFMT_INDEX32) 4 else 2;
          const begin = @as(u64, job.start_index) * width;
          if (begin + shape.count * width > len) return warnOnce(9, "a draw reads past the end of its index buffer; skipped");
@@ -1358,9 +1373,16 @@ diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
 -        const lo: u32 = job.min_index;
 -        const hi: u32 = lo +| @as(u32, @intCast(@min(span, std.math.maxInt(u32)))) -| 1;
 -        gl.glDrawRangeElements(shape.mode, lo, hi, @intCast(shape.count), if (width == 4) 0x1405 else 0x1403, ptr + @as(usize, @intCast(begin)));
-+        // Let GL use the actual indices to size its client-array upload.
-+        // The D3D bounds may include vertices this draw never references.
-+        gl.glDrawElements(shape.mode, @intCast(shape.count), if (width == 4) 0x1405 else 0x1403, ptr + @as(usize, @intCast(begin)));
++        const indices = ptr + @as(usize, @intCast(begin));
++        const count: usize = @intCast(shape.count);
++        // The D3D bounds can include vertices this draw never references.
++        const bounds = if (width == 4)
++            indexBounds(u32, @ptrCast(indices), count)
++        else
++            indexBounds(u16, @ptrCast(indices), count);
++        if (bounds[0] < job.min_index or @as(u64, bounds[1]) >= @as(u64, job.min_index) + span)
++            return warnOnce(11, "a draw uses indices outside its vertex range; skipped");
++        gl.glDrawRangeElements(shape.mode, bounds[0], bounds[1], @intCast(count), if (width == 4) 0x1405 else 0x1403, indices);
      } else {
          gl.glDrawArrays(shape.mode, @intCast(first), @intCast(shape.count));
      }

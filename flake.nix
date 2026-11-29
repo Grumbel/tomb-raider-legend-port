@@ -245,8 +245,7 @@
       withMenuHook = pkgs.writeShellApplication {
         name = "tomb-raider-legend-with-menu-hook";
         text = ''
-          hook="$PWD/external/TRLAU-menu-hook/bin/TR7/Release/TR7-Menu-Hook.asi"
-          exec ${legend}/bin/tomb-raider-legend --menu-hook "$hook" "$@"
+          exec ${legend}/bin/tomb-raider-legend --menu-hook "${menuHook}/lib/TR7-Menu-Hook.asi" "$@"
         '';
       };
     in

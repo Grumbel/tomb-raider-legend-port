@@ -26,11 +26,17 @@ the flake's pinned i686 MinGW toolchain.
 nix build .#menu-hook
 ```
 
-The module is written to `result/lib/TR7-Menu-Hook.asi`. The MinGW
-runtime adds a PE TLS directory, which the current WINS loader rejects.
-The launch instructions below use a separately built MSVC module.
+The module is written to `result/lib/TR7-Menu-Hook.asi`. The flake app
+builds and passes the same module to WINS directly from the Nix store.
 
-## Loading it under WINS
+```sh
+nix run .#with-menu-hook -- "/path/to/game"
+```
+
+The MinGW runtime adds a PE TLS directory. The current WINS loader
+rejects that directory with `UnsupportedTls` during startup.
+
+## Building with MSVC
 
 The upstream Windows build uses Premake and MSVC. To produce the i386 PE
 module, run these commands from `TRLAU-menu-hook/` in a Visual Studio
@@ -42,14 +48,8 @@ msbuild TRAE-menu-hook.sln /p:Configuration=Release /p:Platform=TR7
 ```
 
 The build writes `bin/TR7/Release/TR7-Menu-Hook.asi` inside the
-vendored directory. From the repository root, launch with that build.
-
-```sh
-nix run .#with-menu-hook -- "/path/to/game"
-```
-
-The app loads the module from the working checkout. For a build in a
-different location, pass its path with `nix run . -- --menu-hook PATH`.
+vendored directory. Pass a custom module to the default app with
+`nix run . -- --menu-hook PATH`.
 
 The launcher accepts the older Legend 1.2 executable, in which the
 upstream TR7 device-init and Present signatures each match once in

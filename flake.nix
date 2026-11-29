@@ -58,6 +58,7 @@
             ${./native/wins-virtual-query.patch} \
             ${./native/wins-d3d9-lock-rect.patch} \
             ${./native/wins-tr7-pointer-geometry.patch}
+          git apply ${./native/wins-sdl3.patch}
           runHook postPatch
         '';
 
@@ -67,8 +68,12 @@
           tar -xJf ${zig} -C zig --strip-components=1
           export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global"
           export ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local"
+          printf '#include <SDL3/SDL.h>\n' > sdl3.h
+          ./zig/zig translate-c -target x86-linux-gnu.2.39 -lc \
+            -I ${pkgs32.sdl3.dev}/include sdl3.h > native/wins_sdl3_bindings.zig
           ./zig/zig build-exe native/winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \
-            -O ReleaseFast -lc -dynamic --image-base 0x2000000
+            -O ReleaseFast -lc -dynamic --image-base 0x2000000 \
+            -L ${pkgs32.sdl3.lib}/lib -lSDL3
           runHook postBuild
         '';
 
@@ -78,10 +83,9 @@
           patchelf --set-interpreter ${pkgs32.glibc}/lib/ld-linux.so.2 \
             --set-rpath ${pkgs.lib.makeLibraryPath [
               pkgs32.glibc
-              pkgs32.libx11
               pkgs32.libglvnd
               pkgs32.libpulseaudio
-              pkgs32.SDL2
+              pkgs32.sdl3.lib
             ]} \
             "$out/bin/winrun32"
           runHook postInstall
@@ -105,6 +109,13 @@
         '';
       };
 
+      # Keep the 32-bit libdecor plugin independent of the desktop's GTK
+      # module and pixbuf loader paths, which can point to 64-bit libraries.
+      legendDecorations = pkgs.runCommand "legend-libdecor-plugins" {} ''
+        mkdir -p "$out"
+        ln -s ${pkgs32.libdecor}/lib/libdecor/plugins-1/libdecor-cairo.so "$out/"
+      '';
+
       legend = pkgs.writeShellApplication {
         name = "tomb-raider-legend";
         runtimeInputs = [ pkgs.coreutils ];
@@ -117,7 +128,7 @@
           Usage: tomb-raider-legend [OPTIONS] [GAME_DIRECTORY]
 
           Run the older Tomb Raider: Legend 1.2 PC release on Linux
-          using WINS. An X11 or XWayland session is required.
+          using WINS and SDL3 on Wayland or X11.
 
           Options:
             --fullscreen                 Cover the monitor at its current mode.
@@ -241,6 +252,7 @@
           done
 
           export WINS_TR7_USE_DEFAULTS=1
+          export LIBDECOR_PLUGIN_DIR="''${LIBDECOR_PLUGIN_DIR:-${legendDecorations}}"
           export LD_LIBRARY_PATH="/run/opengl-driver-32/lib:${pkgs32.mesa}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-/run/opengl-driver-32/lib/dri:${pkgs32.mesa}/lib/dri}"
           ${winrun32}/bin/winrun32 --run --ignore-missing-imports "$stage/trl.exe"

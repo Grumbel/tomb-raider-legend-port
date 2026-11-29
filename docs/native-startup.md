@@ -7,7 +7,7 @@ Keep the older executable with its own Bigfile set.
 
 ## Build and run with Nix
 
-On x86-64 Linux with flakes enabled and an X11 or XWayland session:
+On x86-64 Linux with flakes enabled and a Wayland or X11 session:
 
 ```sh
 nix build
@@ -24,11 +24,14 @@ It checks the executable fingerprint and stages the game temporarily.
 Game files are supplied at runtime. The Nix store contains the launcher
 and native loader. Use `nix build .#winrun32` for the loader alone.
 
+SDL3 manages the game window and input. To choose a specific video
+driver, launch with `SDL_VIDEO_DRIVER=wayland` or `SDL_VIDEO_DRIVER=x11`.
+
 The game defaults to 800×600. Use `--resolution WIDTHxHEIGHT` to set
 its rendering resolution. The loader accepts widths from
 640 to 4096 and heights from 480 to 4096.
 
-`--fullscreen` asks the X11 window manager to cover a monitor at its
+`--fullscreen` asks SDL3 to cover a monitor at its
 current display mode. The game scales to fit and keeps its aspect ratio.
 Use `--resolution` with `--fullscreen` to change the internal render size.
 
@@ -45,8 +48,8 @@ also accepts `--menu-hook PATH` for a custom module. See the
 [menu hook build and launch instructions](../external/README.md).
 
 Connect an SDL-compatible gamepad before running `nix run`. The flake
-includes the 32-bit SDL GameController library, which WINS exposes to
-Legend as an Xbox 360 controller through XInput. Look for
+includes 32-bit SDL3, which WINS uses to expose gamepads to Legend as
+Xbox 360 controllers through XInput. Look for
 `[WINS:XInput] controller 0 connected` in the startup log.
 
 DirectSound audio uses the default PulseAudio output or PipeWire's
@@ -109,20 +112,20 @@ for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com
   legend-resolution thread-start-abi fullscreen legend-persistence \
   registry-fast-write tr7-menu-hook tr7-menu-imports tr7-menu-crt \
   tr7-nt-runtime tr7-menu-pointer virtual-query d3d9-lock-rect \
-  tr7-pointer-geometry
+  tr7-pointer-geometry sdl3
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done
 ```
 
-Build `winrun32` as described below and make 32-bit X11, GLVND, and
-Mesa available on its host library path. For an isolated test, copy
+Build `winrun32` as described below and make 32-bit SDL3 and OpenGL
+available on its host library path. For an isolated test, copy
 `trl.exe` and `binkw32.dll` into a temporary directory and link the
 older installation's Bigfile segments and Bink movies into that
 directory. Pass the full path to the staged executable:
 
 ```sh
-WINS_TR7_USE_DEFAULTS=1 xvfb-run -a /path/to/winrun32 \
+SDL_VIDEO_DRIVER=x11 WINS_TR7_USE_DEFAULTS=1 xvfb-run -a /path/to/winrun32 \
   --run --ignore-missing-imports "$staging_directory/trl.exe"
 ```
 
@@ -137,11 +140,16 @@ evaluation uses upstream commit
 `eeb035fa3bbaae4d0f301478f097bb09a7640b99` and Zig 0.16.0.
 [WINS source](https://github.com/DannyBaanks/WINS/tree/eeb035fa3bbaae4d0f301478f097bb09a7640b99)
 
-For a manual build, compile only `winrun32` from the patched copy:
+For a manual build, set `sdl3_include` to the SDL3 headers' include
+directory and `sdl3_lib` to the 32-bit SDL3 library directory. Generate
+the Zig bindings and compile `winrun32` from the patched copy:
 
 ```sh
+printf '#include <SDL3/SDL.h>\n' > sdl3.h
+zig translate-c -target x86-linux-gnu.2.39 -lc -I "$sdl3_include" \
+  sdl3.h > native/wins_sdl3_bindings.zig
 zig build-exe native/winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \
-  -O ReleaseFast -lc -dynamic --image-base 0x2000000
+  -O ReleaseFast -lc -dynamic --image-base 0x2000000 -L "$sdl3_lib" -lSDL3
 ```
 
 The host ELF image base keeps it clear of the guest at `0x00400000`.

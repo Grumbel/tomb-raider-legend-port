@@ -54,7 +54,7 @@ nix run .#with-menu-hook -- "/path/to/game"
 
 Press F8 to toggle the overlay once Legend is running. The Nix build
 uses Dear ImGui's in-process clipboard and draws its own cursor. WINS
-forwards X11 pointer events while the overlay has focus. The build
+forwards SDL3 pointer events while the overlay has focus. The build
 omits Dear ImGui's optional DPI, DWM and Windows IME helpers.
 
 ## Building with MSVC

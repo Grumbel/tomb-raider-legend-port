@@ -65,6 +65,7 @@
           git apply ${./native/wins-stereo.patch}
           git apply ${./native/wins-autokeys.patch}
           git apply ${./native/wins-d3d9-buffer-objects.patch}
+          git apply ${./native/wins-d3d9-state-cache.patch}
           runHook postPatch
         '';
 

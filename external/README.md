@@ -33,11 +33,10 @@ builds and passes the same module to WINS directly from the Nix store.
 nix run .#with-menu-hook -- "/path/to/game"
 ```
 
-WINS reads the MinGW module's PE TLS directory and checks all imports
-before calling any hook code. The current build still stops with
-`UnresolvedImports`. WINS prints the missing CRT, NT and window APIs
-in the startup log. The Nix build uses Dear ImGui's in-process clipboard
-and omits its optional DPI, DWM and Windows IME helpers.
+Press F8 to toggle the overlay once Legend is running. The Nix build
+uses Dear ImGui's in-process clipboard and draws its own cursor. WINS
+forwards X11 pointer events while the overlay has focus. The build
+omits Dear ImGui's optional DPI, DWM and Windows IME helpers.
 
 ## Building with MSVC
 
@@ -68,5 +67,4 @@ presents and handles F8 through the Win32 window procedure. Loading
 requires imports that WINS can resolve. If mapping fails, check the
 loader diagnostic and inspect the artifact with
 `objdump -p TR7-Menu-Hook.asi`. WINS allocates a separate TLS block for
-the hook and runs its TLS callbacks before DLL attach. The in-game
-overlay still needs verification.
+the hook and runs its TLS callbacks before DLL attach.

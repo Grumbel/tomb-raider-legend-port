@@ -59,7 +59,8 @@
             ${./native/wins-tr7-menu-crt.patch} \
             ${./native/wins-tr7-nt-runtime.patch} \
             ${./native/wins-tr7-menu-pointer.patch} \
-            ${./native/wins-virtual-query.patch}
+            ${./native/wins-virtual-query.patch} \
+            ${./native/wins-d3d9-lock-rect.patch}
           runHook postPatch
         '';
 

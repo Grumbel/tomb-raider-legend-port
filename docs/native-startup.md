@@ -39,10 +39,9 @@ Options (`wins_reg.bin`) use
 The launcher copies legacy options and saves from the previous
 `XDG_DATA_HOME` location without overwriting files in the new locations.
 
-Use `--menu-hook PATH` to load an experimental WINS build of the TR7
-menu hook at startup. The `nix run .#with-menu-hook` app uses the
-flake-built MinGW module. It currently stops at `UnresolvedImports`
-and prints the missing WINS APIs in the startup log. See the
+Run `nix run .#with-menu-hook` to launch Legend with the flake-built
+TR7 menu hook. Press F8 to open or close the overlay. The default app
+also accepts `--menu-hook PATH` for a custom module. See the
 [menu hook build and launch instructions](../external/README.md).
 
 Connect an SDL-compatible gamepad before running `nix run`. The flake
@@ -100,12 +99,14 @@ Replay the patch series on the pinned WINS checkout, with
 
 ```sh
 cp "$legend_repo/native/pe32-dll.zig" native/tr7_pe32_dll.zig
+cp "$legend_repo/native/tr7-nt-runtime.zig" native/tr7_nt_runtime.zig
 for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com \
   reg-enum-value module-filename legacy-steam-dll paint-callback \
   additional-swapchain monitor-startup pointer-startup tr7-resource-code \
   mixed-vertex-texturing swapchain-profile render-profile render-affinity \
   legend-resolution thread-start-abi fullscreen legend-persistence \
-  registry-fast-write tr7-menu-hook tr7-menu-imports tr7-menu-crt
+  registry-fast-write tr7-menu-hook tr7-menu-imports tr7-menu-crt \
+  tr7-nt-runtime tr7-menu-pointer virtual-query d3d9-lock-rect
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

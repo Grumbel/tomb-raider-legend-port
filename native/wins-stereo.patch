@@ -1,0 +1,540 @@
+diff --git a/native/winrun32.zig b/native/winrun32.zig
+index 9fcf512..65aa35e 100644
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -7492,6 +7492,11 @@ fn runGuest(init: std.process.Init) !void {
+     // Host GPU rendering for Direct3D 9 devices (WINS_D3D9_HOST=0: headless).
+     d3d9.host_enabled = if (getenv("WINS_D3D9_HOST")) |v| v[0] != '0' else true;
+     if (getenv("WINS_D3D9_PROF")) |v| d3d9.hostgl_prof(v[0] != '0');
++    if (getenv("WINS_STEREO")) |v| d3d9.hostgl_stereo(
++        std.mem.sliceTo(v, 0),
++        if (getenv("WINS_STEREO_SEPARATION")) |s| std.mem.sliceTo(s, 0) else null,
++        if (getenv("WINS_STEREO_CONVERGENCE")) |c| std.mem.sliceTo(c, 0) else null,
++    );
+     if (getenv("WINS_D3D9_CAPTURE")) |v| {
+         const spec = std.mem.sliceTo(v, 0);
+         if (std.mem.indexOfScalar(u8, spec, ':')) |colon| {
+diff --git a/native/wins_d3d9.zig b/native/wins_d3d9.zig
+index 3b20895..654b73c 100644
+--- a/native/wins_d3d9.zig
++++ b/native/wins_d3d9.zig
+@@ -1152,6 +1152,10 @@ pub const WinsSurface9 = struct {
+     /// Host GPU object (wins_d3d9_gl.zig): a texture for colour render
+     /// targets, a renderbuffer for depth/stencil; 0 until first used.
+     gl_name: u32 = 0,
++    /// The right eye's copy of a colour render target under WINS_STEREO.
++    gl_name_eye1: u32 = 0,
++    /// The stereo frame each eye's copy was last rendered into.
++    gl_eye_stamp: [2]u32 = .{ 0, 0 },
+     gl_dirty: bool = false,
+     /// Set for a level of a texture or cube texture: the texture owns the GPU storage.
+     parent: ?*WinsTexture9 = null,
+@@ -1338,6 +1342,10 @@ pub const WinsTexture9 = struct {
+     allocator: std.mem.Allocator,
+     /// Host GPU copy (wins_d3d9_gl.zig): 0 until first sampled; dirty after an unlock.
+     gl_name: u32 = 0,
++    /// The right eye's copy of a render target under WINS_STEREO.
++    gl_name_eye1: u32 = 0,
++    /// The stereo frame each eye's copy was last rendered into.
++    gl_eye_stamp: [2]u32 = .{ 0, 0 },
+     gl_dirty: bool = true,
+     owner_device: ?*WinsD3DDevice9 = null,
+ 
+@@ -1397,6 +1405,7 @@ pub const WinsTexture9 = struct {
+         if (self.owner_device) |dev| dev.untrackDefault(self);
+         const a = self.allocator;
+         hostgl.textureGone(self.gl_name);
++        hostgl.textureGone(self.gl_name_eye1);
+         for (self.surfaces) |s| s.destroy();
+         a.free(self.surfaces);
+         a.destroy(self);
+@@ -7040,6 +7049,20 @@ pub fn hostgl_prof(on: bool) void {
+     hostgl.prof_enabled = on;
+ }
+ 
++/// WINS_STEREO=parallel|cross, WINS_STEREO_SEPARATION and
++/// WINS_STEREO_CONVERGENCE (set by the loader).
++pub fn hostgl_stereo(mode: []const u8, separation: ?[]const u8, convergence: ?[]const u8) void {
++    hostgl.stereo_mode = if (std.mem.eql(u8, mode, "parallel") or std.mem.eql(u8, mode, "1"))
++        .parallel
++    else if (std.mem.eql(u8, mode, "cross"))
++        .cross
++    else
++        .off;
++    if (separation) |v| hostgl.stereo_separation = std.fmt.parseFloat(f32, v) catch hostgl.stereo_separation;
++    if (convergence) |v| hostgl.stereo_convergence = std.fmt.parseFloat(f32, v) catch hostgl.stereo_convergence;
++    if (hostgl.stereo_mode != .off) std.debug.print("[WINS:D3D9] stereo {s}: separation {d}, convergence {d}\n", .{ @tagName(hostgl.stereo_mode), hostgl.stereo_separation, hostgl.stereo_convergence });
++}
++
+ /// WINS_D3D9_CAPTURE=<frame>:<path> (set by the loader).
+ pub fn hostgl_capture(frame: u64, path_spec: []const u8) void {
+     hostgl.capture_frame = frame;
+diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
+index 761e1fd..be70aea 100644
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -32,6 +32,155 @@ pub var capture_path: [256:0]u8 = [_:0]u8{0} ** 256;
+ /// Non-zero: capture again every `capture_period` frames, as <path>-<frame>.ppm.
+ pub var capture_period: u64 = 0;
+ 
++/// WINS_STEREO: alternate-frame stereo 3D. Presents alternate between the
++/// eyes in pairs: two frames for the left eye, then two for the right. Each 3D draw moves its clip-space x by
++/// eye * separation * (w - convergence): parallel cameras with a common
++/// zero-parallax plane at view depth `convergence` (see shader.stereo_glsl).
++/// Draws without a depth test, vertices with w == 1 (orthographic passes),
++/// vertices on the near plane and pretransformed vertices stay at zero
++/// parallax. Draws into targets whose aspect ratio differs from the
++/// presented image (shadow maps, reflections) are not shifted. The window shows both eyes
++/// side by side; `cross` swaps them for cross-eyed viewing.
++pub const StereoMode = enum { off, parallel, cross };
++pub var stereo_mode: StereoMode = .off;
++/// Half the disparity at infinite depth, in normalized device units (2 = width).
++pub var stereo_separation: f32 = 0.03;
++/// View-space depth of the screen plane, in game units.
++pub var stereo_convergence: f32 = 1500.0;
++
++/// The eye the frame now being rendered is for: 0 left, 1 right.
++var g_eye: u1 = 0;
++/// The last projection seen: clip z = A * depth - B (0, 0 while unknown).
++var g_proj_a: f32 = 0;
++var g_proj_b: f32 = 0;
++/// Counts stereo presents from 1, for gl_eye_stamp.
++var g_stereo_frame: u32 = 1;
++/// Size of the last presented image; 0 before the first present.
++var g_scene_w: u32 = 0;
++var g_scene_h: u32 = 0;
++var g_eye_tex: [2]host.GLuint = .{ 0, 0 };
++var g_eye_fbo: [2]host.GLuint = .{ 0, 0 };
++var g_eye_w: u32 = 0;
++var g_eye_h: u32 = 0;
++/// Presents through additional swap chains, for WINS_D3D9_CAPTURE.
++var g_swap_frame: u64 = 0;
++
++fn stereoShift(dev: *const Device) f32 {
++    if (stereo_mode == .off) return 0;
++    var w = g_w;
++    var h = g_h;
++    if (dev.render_targets[0]) |s| {
++        w = s.width;
++        h = s.height;
++    }
++    // Scaled copies of the scene (Legend draws Lara into a half-size target
++    // for its post-processing) need the same clip-space shift; targets of
++    // another shape (shadow maps, reflections) get none.
++    if (g_scene_w != 0 and !sceneShaped(w, h)) return 0;
++    // Draws without a depth test (HUD, menus, full-screen passes) stay on the screen plane.
++    if (dev.render_states[7] == 0) return 0; // D3DRS_ZENABLE
++    if (dev.active_vs != null and isProjectionOnly(dev.vs_consts[0..4])) {
++        g_proj_a = dev.vs_consts[2][2];
++        g_proj_b = -dev.vs_consts[2][3];
++    }
++    return if (g_eye == 0) -stereo_separation else stereo_separation;
++}
++
++/// Whether a w x h target has the aspect ratio of the presented image.
++fn sceneShaped(w: u32, h: u32) bool {
++    if (g_scene_w == 0) return false;
++    const a = @as(f32, @floatFromInt(w)) * @as(f32, @floatFromInt(g_scene_h));
++    const b = @as(f32, @floatFromInt(h)) * @as(f32, @floatFromInt(g_scene_w));
++    return @abs(a - b) <= 0.03 * b;
++}
++
++/// Legend's vertex shaders take the world-view-projection matrix in c0-c3.
++/// Geometry it transforms into view space on the CPU (characters, letterbox
++/// bars, HUD) uses the bare perspective projection, which gives the depth
++/// mapping of the frame.
++fn isProjectionOnly(m: *const [4][4]f32) bool {
++    return m[0][1] == 0 and m[0][2] == 0 and m[0][3] == 0 and
++        m[1][0] == 0 and m[1][2] == 0 and m[1][3] == 0 and
++        m[3][0] == 0 and m[3][1] == 0 and m[3][2] == 1 and m[3][3] == 0;
++}
++
++/// The window width for a presented image `w` pixels wide.
++fn windowWidth(w: u32) u32 {
++    return if (stereo_mode == .off) w else 2 * w;
++}
++
++fn ensureEyeTargets(w: u32, h: u32) void {
++    if (g_eye_w == w and g_eye_h == h and g_eye_fbo[0] != 0) return;
++    const gl = &host.gl;
++    for (0..2) |i| {
++        if (g_eye_tex[i] == 0) gl.glGenTextures(1, &g_eye_tex[i]);
++        if (g_eye_fbo[i] == 0) gl.glGenFramebuffers(1, &g_eye_fbo[i]);
++        gl.glBindTexture(GL_TEXTURE_2D, g_eye_tex[i]);
++        gl.glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, @intCast(w), @intCast(h), 0, GL_BGRA, GL_UNSIGNED_BYTE, null);
++        gl.glTexParameteri(GL_TEXTURE_2D, 0x2801, 0x2601);
++        gl.glTexParameteri(GL_TEXTURE_2D, 0x2800, 0x2601);
++        gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_eye_fbo[i]);
++        gl.glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, 0x8CE0, GL_TEXTURE_2D, g_eye_tex[i], 0);
++        gl.glClearColor(0, 0, 0, 1);
++        gl.glClear(0x4000);
++    }
++    gl.glBindTexture(GL_TEXTURE_2D, 0);
++    g_eye_w = w;
++    g_eye_h = h;
++}
++
++/// Keep the finished image (bound for reading, `w` x `h`) as the current eye
++/// and show both eyes side by side. Then render the other eye.
++fn stereoPresent(w: u32, h: u32, frame: ?u64) void {
++    const gl = &host.gl;
++    g_scene_w = w;
++    g_scene_h = h;
++    // Binds only draw framebuffers: the finished image stays bound for reading.
++    ensureEyeTargets(w, h);
++    gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_eye_fbo[g_eye]);
++    gl.glBlitFramebuffer(0, 0, @intCast(w), @intCast(h), 0, 0, @intCast(w), @intCast(h), 0x4000, 0x2600);
++    if (frame) |f| writeStereoCapture(f, w, h);
++
++    gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++    const dst_w = host.width;
++    const dst_h = host.height;
++    const rect = host.setPresentation(2 * w, h, dst_w, dst_h);
++    if (rect.width != dst_w or rect.height != dst_h) {
++        gl.glClearColor(0, 0, 0, 1);
++        gl.glClear(0x4000);
++    }
++    const half: i32 = @intCast(rect.width / 2);
++    const y: i32 = @as(i32, @intCast(dst_h)) - rect.top;
++    for (0..2) |eye| {
++        const side: i32 = @intCast(if (stereo_mode == .cross) 1 - eye else eye);
++        const x0 = rect.left + side * half;
++        gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, g_eye_fbo[eye]);
++        gl.glBlitFramebuffer(0, 0, @intCast(w), @intCast(h), x0, y, x0 + half, y - @as(i32, @intCast(rect.height)), 0x4000, 0x2601);
++    }
++    // Map the pointer over the left image.
++    host.setPresentationRect(.{ .left = rect.left, .top = rect.top, .width = @intCast(half), .height = rect.height, .source_width = w, .source_height = h });
++    // Two frames per eye: effects that alternate between targets every
++    // frame then run a whole cycle in each eye.
++    if (g_stereo_frame % 2 == 0) g_eye ^= 1;
++    g_stereo_frame += 1;
++}
++
++/// Write both eyes side by side (left eye on the left) as one PPM.
++fn writeStereoCapture(frame: u64, w: u32, h: u32) void {
++    if (frame != capture_frame) return;
++    if (capture_period != 0) capture_frame += capture_period;
++    const gl = &host.gl;
++    const bytes = alloc.alloc(u8, @as(usize, 2 * w) * h * 3) catch return;
++    defer alloc.free(bytes);
++    gl.glPixelStorei(0x0D02, @intCast(2 * w)); // PACK_ROW_LENGTH
++    for (0..2) |eye| {
++        gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, g_eye_fbo[eye]);
++        gl.glReadPixels(0, 0, @intCast(w), @intCast(h), 0x1907, GL_UNSIGNED_BYTE, bytes.ptr + eye * w * 3);
++    }
++    gl.glPixelStorei(0x0D02, 0);
++    writePpm(frame, bytes, 2 * w, h);
++}
++
+ const alloc = std.heap.page_allocator;
+ 
+ var g_fbo: host.GLuint = 0;
+@@ -78,6 +227,7 @@ const Program = struct {
+     loc_vs_c: host.GLint,
+     loc_ps_c: host.GLint,
+     loc_half: host.GLint,
++    loc_stereo: host.GLint = -1,
+ };
+ var g_programs: std.ArrayList(Program) = .empty;
+ var g_attrib_enabled: u16 = 0;
+@@ -151,7 +301,7 @@ fn attachJob(raw: ?*anyopaque) void {
+ /// when the host has no display or its OpenGL lacks what the backend needs.
+ pub fn attach(w: u32, h: u32, title: []const u8) bool {
+     if (active) return true;
+-    if (!host.start(w, h, title)) return false;
++    if (!host.start(windowWidth(w), h, title)) return false;
+     g_w = w;
+     g_h = h;
+     var job: AttachJob = .{};
+@@ -169,7 +319,7 @@ fn resizeJob(raw: ?*anyopaque) void {
+     const h = @max(j.h, 1);
+     g_w = w;
+     g_h = h;
+-    host.resize(w, h);
++    host.resize(windowWidth(w), h);
+     if (g_color != 0) {
+         gl.glBindTexture(GL_TEXTURE_2D, g_color);
+         gl.glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, @intCast(w), @intCast(h), 0, GL_BGRA, GL_UNSIGNED_BYTE, null);
+@@ -310,22 +460,51 @@ fn allocRtCubeTexture(name: *host.GLuint, format: u32, edge: u32, levels: usize)
+     setRtTexParams(GL_TEXTURE_CUBE_MAP, f, levels);
+ }
+ 
++/// Under WINS_STEREO each eye renders into its own copy of a screen-shaped
++/// render target, so effects that feed a target into the next frame stay
++/// within one eye (Legend's glow blends with the previous frame's, through
++/// two targets it swaps every frame). A copy that eye never rendered into
++/// reads the other eye's, for targets drawn once. `n1` is the right eye's.
++fn eyeName(n0: *u32, n1: *u32, stamp: *[2]u32, w: u32, h: u32, write: bool) *u32 {
++    if (stereo_mode == .off or !sceneShaped(w, h)) return n0;
++    var e: usize = g_eye;
++    if (write) {
++        stamp[e] = g_stereo_frame;
++    } else if (stamp[e] == 0 and stamp[1 - e] != 0) {
++        e = 1 - e;
++    }
++    return if (e == 0) n0 else n1;
++}
++
++/// The GL name of a render-target texture for the eye being rendered.
++fn rtTextureName(t: *d3d.WinsTexture9, write: bool) *u32 {
++    return eyeName(&t.gl_name, &t.gl_name_eye1, &t.gl_eye_stamp, t.width, t.height, write);
++}
++
+ const ColorRef = struct { tex: host.GLuint, target: host.GLenum = GL_TEXTURE_2D, level: host.GLint };
+ 
+ /// The GPU texture (and level) behind a colour surface the device renders
+ /// into or copies from. The back buffer is the presentation texture.
+-fn colorOf(dev: *Device, s: *d3d.WinsSurface9) ColorRef {
++fn colorOf(dev: *Device, s: *d3d.WinsSurface9, write: bool) ColorRef {
+     if (d3d.deviceRenderTarget(dev)) |bb| {
+         if (s == bb) return .{ .tex = g_color, .level = 0 };
+     }
+     if (s.parent) |t| {
+-        if (t.gl_name == 0) allocRtTexture(&t.gl_name, t.format, t.width, t.height, t.surfaces.len);
+-        return .{ .tex = t.gl_name, .level = @intCast(s.level) };
++        const name = if (t.usage & d3d.D3DUSAGE_RENDERTARGET != 0) rtTextureName(t, write) else &t.gl_name;
++        if (name.* == 0) allocRtTexture(name, t.format, t.width, t.height, t.surfaces.len);
++        return .{ .tex = name.*, .level = @intCast(s.level) };
+     }
+     if (s.cube_parent) |ct| {
+         if (ct.gl_name == 0) allocRtCubeTexture(&ct.gl_name, ct.format, ct.edge_length, ct.levels);
+         return .{ .tex = ct.gl_name, .target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + @as(host.GLenum, @intCast(s.cube_face)), .level = @intCast(s.level) };
+     }
++    if (s.usage & d3d.D3DUSAGE_RENDERTARGET != 0) {
++        const name = eyeName(&s.gl_name, &s.gl_name_eye1, &s.gl_eye_stamp, s.width, s.height, write);
++        if (name != &s.gl_name) {
++            if (name.* == 0) allocRtTexture(name, s.format, s.width, s.height, 1);
++            return .{ .tex = name.*, .level = 0 };
++        }
++    }
+     if (s.gl_name == 0) {
+         allocRtTexture(&s.gl_name, s.format, s.width, s.height, 1);
+         // A surface with CPU pixels (off-screen plain) starts with them.
+@@ -429,7 +608,7 @@ fn bindTargets(dev: *Device) void {
+     var want: [4]ColorRef = [_]ColorRef{.{ .tex = 0, .target = GL_TEXTURE_2D, .level = 0 }} ** 4;
+     for (0..4) |i| {
+         if (dev.render_targets[i]) |s| {
+-            want[i] = colorOf(dev, s);
++            want[i] = colorOf(dev, s, true);
+         } else if (i == 0) want[i] = .{ .tex = g_color, .level = 0 };
+     }
+     const ds: host.GLuint = if (d3d.deviceBoundDepthStencil(dev)) |s| depthOf(dev, s) else 0;
+@@ -470,7 +649,7 @@ fn bindCopy(dev: *Device, which: usize, s: *d3d.WinsSurface9) bool {
+         gl.glFramebufferTexture2D(target, 0x8CE0, GL_TEXTURE_2D, 0, 0);
+         gl.glFramebufferRenderbuffer(target, 0x821A, GL_RENDERBUFFER, depthOf(dev, s));
+     } else {
+-        const c = colorOf(dev, s);
++        const c = colorOf(dev, s, which == 1);
+         gl.glFramebufferRenderbuffer(target, 0x821A, GL_RENDERBUFFER, 0);
+         gl.glFramebufferTexture2D(target, 0x8CE0, c.target, c.tex, c.level);
+     }
+@@ -758,6 +937,7 @@ fn buildProgram(vs: *const d3d.WinsShader9, ps: *const d3d.WinsShader9) Program
+     p.loc_vs_c = gl.glGetUniformLocation(prog, "vs_c");
+     p.loc_ps_c = gl.glGetUniformLocation(prog, "ps_c");
+     p.loc_half = gl.glGetUniformLocation(prog, "wins_half_pixel");
++    p.loc_stereo = gl.glGetUniformLocation(prog, "wins_stereo");
+     p.loc_clip = gl.glGetUniformLocation(prog, "wins_clip");
+     p.loc_clip_mask = gl.glGetUniformLocation(prog, "wins_clip_mask");
+     return p;
+@@ -810,8 +990,9 @@ fn bindTexture(tex: *d3d.WinsTexture9) bool {
+     const gl = &host.gl;
+     if (tex.usage & d3d.D3DUSAGE_RENDERTARGET != 0) {
+         // Rendered on the GPU: storage only, never uploaded from the CPU copy.
+-        if (tex.gl_name == 0) allocRtTexture(&tex.gl_name, tex.format, tex.width, tex.height, tex.surfaces.len);
+-        gl.glBindTexture(GL_TEXTURE_2D, tex.gl_name);
++        const name = rtTextureName(tex, false);
++        if (name.* == 0) allocRtTexture(name, tex.format, tex.width, tex.height, tex.surfaces.len);
++        gl.glBindTexture(GL_TEXTURE_2D, name.*);
+         return true;
+     }
+     const tf = texFormat(tex.format) orelse {
+@@ -1107,6 +1288,12 @@ fn drawJob(raw: ?*anyopaque) void {
+     if (prog.loc_vs_c >= 0 and prog.vs_const_count != 0) gl.glUniform4fv(prog.loc_vs_c, prog.vs_const_count, @ptrCast(&dev.vs_consts));
+     if (prog.loc_ps_c >= 0 and prog.ps_const_count != 0) gl.glUniform4fv(prog.loc_ps_c, prog.ps_const_count, @ptrCast(&dev.ps_consts));
+     if (prog.loc_half >= 0) gl.glUniform2f(prog.loc_half, 1.0 / @as(f32, @floatFromInt(@max(1, dev.viewport.Width))), -1.0 / @as(f32, @floatFromInt(@max(1, dev.viewport.Height))));
++    if (prog.loc_stereo >= 0) {
++        const pretransformed = if (prog.fixed_key) |fk| prog.vs == null and fk.pretransformed else false;
++        const shift = if (pretransformed) 0 else stereoShift(dev);
++        const sv = [4]f32{ shift, stereo_convergence, g_proj_a, g_proj_b };
++        gl.glUniform4fv(prog.loc_stereo, 1, &sv);
++    }
+     if (prog.fixed_key != null) setFixedUniforms(dev, prog);
+     const clip_mask: u32 = if (if (prog.fixed_key) |fk| prog.vs == null and fk.pretransformed else false) 0 else (dev.render_states[152] & 0xFF);
+     for (0..8) |ci| setEnabled(0x3000 + @as(host.GLenum, @intCast(ci)), (clip_mask & (@as(u32, 1) << @intCast(ci))) != 0);
+@@ -1423,6 +1610,7 @@ fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
+             \\
+         , .{ if (k.has_color0) "true" else "false", if (k.has_color1) "true" else "false" });
+     }
++    w(&vsb, shader.stereo_glsl, .{});
+     vsb.appendSlice(alloc, "void main() {\n") catch {};
+     if (k.pretransformed) {
+         // D3DFVF_XYZRHW: screen pixels; w holds 1/w.
+@@ -1446,6 +1634,7 @@ fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
+         ) catch {};
+     }
+     w(&vsb, "    gl_Position.xy += wins_half_pixel * gl_Position.w;\n", .{});
++    w(&vsb, "    gl_Position.x += winsStereoShift(gl_Position);\n", .{});
+     if (!k.lighting) {
+         w(&vsb, "    v_col0 = {s};\n    v_col1 = {s};\n", .{ if (k.has_color0) "a_col0" else "vec4(1.0)", if (k.has_color1) "a_col1" else "vec4(0.0)" });
+     } else {
+@@ -1682,6 +1871,7 @@ fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
+     p.loc_vp = gl.glGetUniformLocation(prog, "vp");
+     p.loc_tfactor = gl.glGetUniformLocation(prog, "tfactor");
+     p.loc_half = gl.glGetUniformLocation(prog, "wins_half_pixel");
++    p.loc_stereo = gl.glGetUniformLocation(prog, "wins_stereo");
+     p.loc_clip = gl.glGetUniformLocation(prog, "wins_clip");
+     p.loc_clip_mask = gl.glGetUniformLocation(prog, "wins_clip_mask");
+     p.loc_light_count = gl.glGetUniformLocation(prog, "wins_light_count");
+@@ -1915,12 +2105,18 @@ pub fn draw(job: *DrawJob) void {
+ 
+ const PresentJob = struct { frame: u64 };
+ 
+-fn writeCapture(frame: u64) void {
++/// Capture the image bound for reading, `w` x `h`, if `frame` is due.
++fn writeCapture(frame: u64, w: u32, h: u32) void {
++    if (frame != capture_frame) return;
++    if (capture_period != 0) capture_frame += capture_period;
+     const gl = &host.gl;
+-    const bytes = alloc.alloc(u8, @as(usize, g_w) * g_h * 3) catch return;
++    const bytes = alloc.alloc(u8, @as(usize, w) * h * 3) catch return;
+     defer alloc.free(bytes);
+-    gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, g_fbo);
+-    gl.glReadPixels(0, 0, @intCast(g_w), @intCast(g_h), 0x1907, GL_UNSIGNED_BYTE, bytes.ptr); // RGB, row 0 = top
++    gl.glReadPixels(0, 0, @intCast(w), @intCast(h), 0x1907, GL_UNSIGNED_BYTE, bytes.ptr); // RGB, row 0 = top
++    writePpm(frame, bytes, w, h);
++}
++
++fn writePpm(frame: u64, bytes: []const u8, width: u32, height: u32) void {
+     var name_buf: [300]u8 = undefined;
+     const base = std.mem.sliceTo(&capture_path, 0);
+     const path_s = if (capture_period != 0) (std.fmt.bufPrintZ(&name_buf, "{s}-{d}.ppm", .{ base, frame }) catch return) else (std.fmt.bufPrintZ(&name_buf, "{s}", .{base}) catch return);
+@@ -1931,15 +2127,15 @@ fn writeCapture(frame: u64) void {
+     };
+     defer _ = std.os.linux.close(fd);
+     var header: [64]u8 = undefined;
+-    const h = std.fmt.bufPrint(&header, "P6\n{d} {d}\n255\n", .{ g_w, g_h }) catch return;
+-    _ = std.os.linux.write(fd, h.ptr, h.len);
++    const hdr = std.fmt.bufPrint(&header, "P6\n{d} {d}\n255\n", .{ width, height }) catch return;
++    _ = std.os.linux.write(fd, hdr.ptr, hdr.len);
+     var off: usize = 0;
+     while (off < bytes.len) {
+         const n = std.os.linux.write(fd, bytes.ptr + off, bytes.len - off);
+         if (@as(isize, @bitCast(n)) <= 0) break;
+         off += n;
+     }
+-    std.debug.print("[WINS:D3D9:GL] capture: frame {d} written to {s} ({d}x{d})\n", .{ frame, path, g_w, g_h });
++    std.debug.print("[WINS:D3D9:GL] capture: frame {d} written to {s} ({d}x{d})\n", .{ frame, path, width, height });
+ }
+ 
+ fn blitToWindow(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) void {
+@@ -1963,16 +2159,17 @@ fn presentJob(raw: ?*anyopaque) void {
+         profLap(&mark, .present);
+         profFrame();
+     };
+-    if (job.frame == capture_frame) {
+-        writeCapture(job.frame);
+-        if (capture_period != 0) capture_frame += capture_period;
+-    }
+     gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, g_fbo);
+-    gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+     gl.glDisable(GL_SCISSOR_TEST);
+     gl.glColorMask(1, 1, 1, 1);
+-    // Row 0 of the back buffer is the top of the picture; the window's row 0 is its bottom.
+-    blitToWindow(g_w, g_h, host.width, host.height);
++    if (stereo_mode != .off) {
++        stereoPresent(g_w, g_h, job.frame);
++    } else {
++        writeCapture(job.frame, g_w, g_h);
++        gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++        // Row 0 of the back buffer is the top of the picture; the window's row 0 is its bottom.
++        blitToWindow(g_w, g_h, host.width, host.height);
++    }
+     host.swap();
+ }
+ 
+@@ -1990,11 +2187,17 @@ fn swapSurfaceJob(raw: ?*anyopaque) void {
+     const gl = &host.gl;
+     const w = job.surface.width;
+     const h = job.surface.height;
+-    if (!host.fullscreen and (host.width != w or host.height != h)) host.resize(w, h);
+-    gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++    if (!host.fullscreen and (host.width != windowWidth(w) or host.height != h)) host.resize(windowWidth(w), h);
+     gl.glDisable(GL_SCISSOR_TEST);
+     gl.glColorMask(1, 1, 1, 1);
+-    blitToWindow(w, h, host.width, host.height);
++    g_swap_frame += 1;
++    if (stereo_mode != .off) {
++        stereoPresent(w, h, g_swap_frame);
++    } else {
++        writeCapture(g_swap_frame, w, h);
++        gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++        blitToWindow(w, h, host.width, host.height);
++    }
+     host.swap();
+     if (prof_enabled) {
+         profLap(&mark, .present);
+diff --git a/native/wins_d3d9_shader.zig b/native/wins_d3d9_shader.zig
+index 82ecba3..f49b40b 100644
+--- a/native/wins_d3d9_shader.zig
++++ b/native/wins_d3d9_shader.zig
+@@ -25,6 +25,28 @@ pub const Input = struct { reg: u16, usage: u8, index: u8 };
+ 
+ pub const SamplerKind = enum(u8) { none = 0, tex2d = 2, cube = 3, volume = 4 };
+ 
++/// Alternate-frame stereo (WINS_STEREO): the clip-space x offset of a vertex
++/// for the eye being rendered. wins_stereo = (eye * separation, convergence,
++/// A, B) for a projection whose clip z is A * depth - B. The view depth comes
++/// from z / w, so homogeneously scaled positions get the same offset. Vertices
++/// on the near plane (Legend's letterbox bars and HUD) and at w == 1 stay on
++/// the screen plane.
++pub const stereo_glsl =
++    \\uniform vec4 wins_stereo;
++    \\float winsStereoShift(vec4 p) {{
++    \\    if (wins_stereo.x == 0.0 || p.w == 1.0) return 0.0;
++    \\    float depth = p.w;
++    \\    float near = 0.0;
++    \\    if (wins_stereo.w > 0.0) {{
++    \\        depth = wins_stereo.w / max(wins_stereo.z - p.z / p.w, 1e-7);
++    \\        near = wins_stereo.w / wins_stereo.z;
++    \\    }}
++    \\    if (depth <= near * 1.001) return 0.0;
++    \\    return wins_stereo.x * p.w * (1.0 - wins_stereo.y / depth);
++    \\}}
++    \\
++;
++
+ pub const Translated = struct {
+     glsl: [:0]u8,
+     is_pixel: bool,
+@@ -788,6 +810,7 @@ pub fn translate(a: std.mem.Allocator, tokens: []const u32, link_in: []const Usa
+ 
+     if (!ctx.is_pixel) {
+         try ctx.head("uniform vec2 wins_half_pixel;\n", .{});
++        try ctx.head(stereo_glsl, .{});
+         try ctx.head("uniform vec4 wins_clip[8];\n", .{});
+         try ctx.head("uniform int wins_clip_mask;\n", .{});
+         for (ctx.inputs.items) |in| try ctx.head("attribute vec4 v{d};\n", .{in.reg});
+@@ -857,6 +880,7 @@ pub fn translate(a: std.mem.Allocator, tokens: []const u32, link_in: []const Usa
+             \\    }}
+             \\    gl_Position = oPos;
+             \\    gl_Position.xy += wins_half_pixel * gl_Position.w;
++            \\    gl_Position.x += winsStereoShift(gl_Position);
+             \\
+         , .{});
+         if (ctx.uses_psize) try ctx.head("    gl_PointSize = oPts.x;\n", .{});
+diff --git a/native/wins_gl.zig b/native/wins_gl.zig
+index 06aae83..46085fd 100644
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -465,6 +465,11 @@ pub fn setPresentation(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) Presentat
+     return rect;
+ }
+ 
++/// Map window pointer input through `rect` instead of the last blit.
++pub fn setPresentationRect(rect: Presentation) void {
++    presentation = rect;
++}
++
+ fn menuPointerJob(raw: ?*anyopaque) void {
+     const output: *?[2]i32 = @ptrCast(@alignCast(raw.?));
+     if (sdl.SDL_GetMouseFocus() != g_window) return;

@@ -69,6 +69,9 @@ The entire draw-job time includes the draw stages listed separately.
 Draw handoff is the time the caller spent in the synchronous draw
 submission outside that job. Copies and queries have separate counters.
 
+Set `WINS_STEREO=cross` or `WINS_STEREO=parallel` for side-by-side
+stereo 3D. See [vr.md](vr.md).
+
 Under Xvfb with llvmpipe, the startup sequence reported 114–133 FPS
 at 12 draws per frame. A menu sample reported 3.4 FPS at 1,398 draws
 per frame. The measured render stages accounted for about 34 ms of

@@ -62,6 +62,7 @@
           git apply ${./native/wins-guest-mouse.patch}
           git apply ${./native/wins-xinput-keep-slot0.patch}
           git apply ${./native/wins-swapchain-trace.patch}
+          git apply ${./native/wins-stereo.patch}
           runHook postPatch
         '';
 

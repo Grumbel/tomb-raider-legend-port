@@ -60,6 +60,7 @@
             ${./native/wins-tr7-pointer-geometry.patch}
           git apply ${./native/wins-sdl3.patch}
           git apply ${./native/wins-guest-mouse.patch}
+          git apply ${./native/wins-xinput-keep-slot0.patch}
           runHook postPatch
         '';
 
@@ -253,6 +254,9 @@
           done
 
           export WINS_TR7_USE_DEFAULTS=1
+          # Legend lists controllers only at startup. Keep the first XInput
+          # slot available so a gamepad attached later can still be selected.
+          export WINS_XINPUT_KEEP_SLOT0="''${WINS_XINPUT_KEEP_SLOT0-1}"
           export LIBDECOR_PLUGIN_DIR="''${LIBDECOR_PLUGIN_DIR:-${legendDecorations}}"
           # WINS submits GL calls on its own render thread. Mesa's GL
           # marshalling adds costly client-array uploads to this path.

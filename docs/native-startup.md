@@ -47,10 +47,14 @@ TR7 menu hook. Press F8 to open or close the overlay. The default app
 also accepts `--menu-hook PATH` for a custom module. See the
 [menu hook build and launch instructions](../external/README.md).
 
-Connect an SDL-compatible gamepad before running `nix run`. The flake
-includes 32-bit SDL3, which WINS uses to expose gamepads to Legend as
-Xbox 360 controllers through XInput. Look for
-`[WINS:XInput] controller 0 connected` in the startup log.
+The flake includes 32-bit SDL3, which WINS uses to expose SDL-compatible
+gamepads to Legend as Xbox 360 controllers through XInput. Legend lists
+controllers only once at startup. The launcher therefore keeps XInput
+controller 1 available even without a gamepad. A gamepad connected
+later takes over that slot. Select "Xbox 360 Controller - 1" in the
+controls options to use it. Set `WINS_XINPUT_KEEP_SLOT0=0` to report
+only attached gamepads. Look for `[WINS:XInput] controller 0 connected`
+in the log.
 
 DirectSound audio uses the default PulseAudio output or PipeWire's
 PulseAudio-compatible output. The flake supplies the 32-bit client

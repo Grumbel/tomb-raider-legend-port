@@ -290,7 +290,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
  
  extern fn getenv(name: [*:0]const u8) ?[*:0]const u8;
  extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-@@ -379,99 +253,95 @@
+@@ -379,99 +253,96 @@
          if (access("/sys/module/nvidia", 0) == 0) std.debug.print("[WINS:GL] an NVIDIA GPU is present but /dev/nvidiactl is not reachable here; rendering on the default GPU\n", .{});
          return;
      }
@@ -325,6 +325,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
      preferDiscreteGpu();
 -    const x = dlopen("libX11.so.6", 2) orelse {
 -        std.debug.print("[WINS:GL] libX11.so.6 is not available for this architecture; no window\n", .{});
++    _ = sdl.SDL_SetHint(sdl.SDL_HINT_MOUSE_EMULATE_WARP_WITH_RELATIVE, "0");
 +    if (!sdl.SDL_InitSubSystem(sdl.SDL_INIT_VIDEO)) return surfaceError("SDL video initialization failed");
 +    // Depth and stencil live in the renderer's framebuffer object.
 +    for ([_]sdl.SDL_GLAttr{ sdl.SDL_GL_RED_SIZE, sdl.SDL_GL_GREEN_SIZE, sdl.SDL_GL_BLUE_SIZE }) |attr|
@@ -460,7 +461,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
          const posted = g_posted.load(.acquire);
          if (posted == served and idle_spins < SPIN_RENDER) {
              // Inside a frame the next draw arrives within microseconds; a
-@@ -497,43 +367,31 @@
+@@ -497,43 +368,31 @@
      }
  }
  
@@ -523,7 +524,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
      }
  }
  
-@@ -580,17 +438,14 @@
+@@ -580,17 +439,14 @@
  }
  
  fn menuPointerJob(raw: ?*anyopaque) void {
@@ -549,7 +550,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
  }
  
  pub fn getMenuPointer() ?[2]i32 {
-@@ -600,7 +455,7 @@
+@@ -600,7 +456,7 @@
      return point;
  }
  
@@ -558,7 +559,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
      const five_four = presentationRect(800, 600, 1280, 1024, true);
      try std.testing.expectEqual([2]i32{ 0, 0 }, five_four.project(0, 32));
      try std.testing.expectEqual([2]i32{ 400, 300 }, five_four.project(640, 512));
-@@ -623,24 +478,16 @@
+@@ -623,24 +479,16 @@
  
  fn pointerJob(raw: ?*anyopaque) void {
      const job: *PointerJob = @ptrCast(@alignCast(raw.?));
@@ -591,7 +592,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
      }
      job.ok = true;
  }
-@@ -669,137 +516,208 @@
+@@ -669,137 +517,203 @@
      return menu_pointer.load(.acquire);
  }
  
@@ -919,11 +920,6 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
 -        }
 -    }
 -}
-+    const relative = input.focused() and !menuPointerMode();
-+    if (sdl.SDL_GetWindowRelativeMouseMode(g_window) != relative) {
-+        if (sdl.SDL_SetWindowRelativeMouseMode(g_window, relative))
-+            relative_remainder = .{ 0, 0 };
-+    }
 +}
 diff --git a/native/wins_xinput.zig b/native/wins_xinput.zig
 --- a/native/wins_xinput.zig

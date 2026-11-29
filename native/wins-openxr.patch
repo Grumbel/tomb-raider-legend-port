@@ -72,10 +72,10 @@ index 253c6b4..d090fd6 100644
      sdl.SDL_Quit();
 diff --git a/native/wins_xr.zig b/native/wins_xr.zig
 new file mode 100644
-index 0000000..f1c6bba
+index 0000000..dbb74fd
 --- /dev/null
 +++ b/native/wins_xr.zig
-@@ -0,0 +1,711 @@
+@@ -0,0 +1,788 @@
 +// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 +//! WINS_XR: show the presented image in an OpenXR headset, as a quad layer
 +//! (a virtual screen) in front of the viewer. Under WINS_STEREO each eye's
@@ -99,6 +99,14 @@ index 0000000..f1c6bba
 +extern fn dlopen(file: [*:0]const u8, mode: c_int) ?*anyopaque;
 +extern fn dlsym(handle: ?*anyopaque, name: [*:0]const u8) ?*anyopaque;
 +extern fn dlerror() ?[*:0]const u8;
++const Timespec = extern struct { sec: c_long, nsec: c_long };
++extern fn clock_gettime(clock: c_int, ts: *Timespec) c_int;
++
++fn nowNs() u64 {
++    var ts: Timespec = undefined;
++    _ = clock_gettime(1, &ts); // CLOCK_MONOTONIC
++    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
++}
 +
 +// ---- OpenXR declarations (openxr.h 1.1, subset) ------------------------------
 +
@@ -397,10 +405,54 @@ index 0000000..f1c6bba
 +var g_fbo: host.GLuint = 0;
 +/// A small dark image for the projection layer behind the screen.
 +var g_bg_swapchain: Handle = 0;
++/// WINS_XR_BACKGROUND=0 leaves the projection layer out.
++var g_background: bool = true;
 +/// Size and distance of the virtual screen, in meters.
 +var g_screen_width: f32 = 3.0;
 +var g_screen_distance: f32 = 2.5;
 +var g_frames: u64 = 0;
++/// Timings of the last second, printed once a second (WINS_XR_STATS=0 hides
++/// them): where present() spends its time, and the time between presents.
++const Stats = struct {
++    since: u64 = 0,
++    last_present: u64 = 0,
++    frames: u32 = 0,
++    no_render: u32 = 0,
++    no_proj: u32 = 0,
++    recreated: u32 = 0,
++    between_max: u64 = 0,
++    wait: u64 = 0,
++    locate: u64 = 0,
++    acquire: u64 = 0,
++    end: u64 = 0,
++    total: u64 = 0,
++    total_max: u64 = 0,
++    w: u32 = 0,
++    h: u32 = 0,
++};
++var g_stats: Stats = .{};
++
++fn printStats(now: u64) void {
++    const s = &g_stats;
++    if (s.since == 0) s.since = now;
++    if (now - s.since < 1_000_000_000) return;
++    const quiet = if (getenv("WINS_XR_STATS")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
++    if (s.frames != 0 and !quiet) {
++        const n: u64 = s.frames;
++        std.debug.print("[WINS:XR] {d} frames/s, {d}x{d}; ms per frame: wait {d:.1}, locate {d:.1}, copy {d:.1}, end {d:.1}, all {d:.1} (max {d:.1}); max gap between presents {d:.1}; not rendered {d}, no background {d}, swapchains made {d}\n", .{
++            s.frames,                                             s.w,                                           s.h,
++            ms(s.wait / n),                                       ms(s.locate / n),                              ms(s.acquire / n),                             ms(s.end / n),
++            ms(s.total / n),                                      ms(s.total_max),                               ms(s.between_max),
++            s.no_render,                                          s.no_proj,                                     s.recreated,
++        });
++    }
++    const last = s.last_present;
++    s.* = .{ .since = now, .last_present = last };
++}
++
++fn ms(ns: u64) f64 {
++    return @as(f64, @floatFromInt(ns)) / 1e6;
++}
 +
 +/// Whether WINS_XR asks for a headset. Read before the window opens, which
 +/// must then use X11 and GLX: the runtime takes a GLX context.
@@ -572,6 +624,7 @@ index 0000000..f1c6bba
 +    if (g_fbo == 0) host.gl.glGenFramebuffers(1, &g_fbo);
 +    g_screen_width = envFloat("WINS_XR_SCREEN_WIDTH", g_screen_width);
 +    g_screen_distance = envFloat("WINS_XR_SCREEN_DISTANCE", g_screen_distance);
++    if (getenv("WINS_XR_BACKGROUND")) |v| g_background = !std.mem.eql(u8, std.mem.span(v), "0");
 +    std.debug.print("[WINS:XR] session created (OpenGL {d}.{d} to {d}.{d}, format 0x{x}); screen {d} m wide at {d} m\n", .{
 +        req.minApiVersionSupported >> 48,        (req.minApiVersionSupported >> 32) & 0xffff,
 +        req.maxApiVersionSupported >> 48,        (req.maxApiVersionSupported >> 32) & 0xffff,
@@ -600,6 +653,8 @@ index 0000000..f1c6bba
 +        switch (ev.type) {
 +            TYPE_EVENT_DATA_SESSION_STATE_CHANGED => {
 +                const sc: *const EventDataSessionStateChanged = @ptrCast(@alignCast(&ev));
++                const names = [_][]const u8{ "unknown", "idle", "ready", "synchronized", "visible", "focused", "stopping", "loss pending", "exiting" };
++                std.debug.print("[WINS:XR] session state: {s}\n", .{if (sc.state >= 0 and sc.state < names.len) names[@intCast(sc.state)] else "?"});
 +                switch (sc.state) {
 +                    SESSION_STATE_READY => if (check(x.xrBeginSession(g_session, &.{ .primaryViewConfigurationType = VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO }), "xrBeginSession")) {
 +                        g_state = .running;
@@ -647,6 +702,7 @@ index 0000000..f1c6bba
 +    }
 +    g_sc_w = w;
 +    g_sc_h = h;
++    g_stats.recreated += 1;
 +    std.debug.print("[WINS:XR] swapchain {d}x{d}, {d} images\n", .{ w, h, g_image_count });
 +    return true;
 +}
@@ -711,8 +767,21 @@ index 0000000..f1c6bba
 +    pollEvents();
 +    if (g_state != .running) return;
 +
++    const t0 = nowNs();
++    if (g_stats.last_present != 0) g_stats.between_max = @max(g_stats.between_max, t0 - g_stats.last_present);
 +    var fs: FrameState = .{};
 +    if (!check(x.xrWaitFrame(g_session, &.{ .type = TYPE_FRAME_WAIT_INFO }, &fs), "xrWaitFrame")) return;
++    const t1 = nowNs();
++    g_stats.wait += t1 - t0;
++    defer {
++        const t = nowNs();
++        g_stats.total += t - t0;
++        g_stats.total_max = @max(g_stats.total_max, t - t0);
++        g_stats.frames += 1;
++        g_stats.last_present = t;
++        printStats(t);
++    }
++    if (fs.shouldRender == 0) g_stats.no_render += 1;
 +    if (!check(x.xrBeginFrame(g_session, &.{ .type = TYPE_FRAME_BEGIN_INFO }), "xrBeginFrame")) return;
 +
 +    var quads: [2]CompositionLayerQuad = undefined;
@@ -722,7 +791,7 @@ index 0000000..f1c6bba
 +    var n: u32 = 0;
 +    // Clear jobs leave the scissor test on, and it limits blits and clears.
 +    host.gl.glDisable(0x0C11); // GL_SCISSOR_TEST
-+    if (fs.shouldRender != 0 and ensureBackground()) {
++    if (fs.shouldRender != 0 and g_background and ensureBackground()) {
 +        var vs: ViewState = .{};
 +        var views: [2]View = .{ .{}, .{} };
 +        var count: u32 = 0;
@@ -739,8 +808,13 @@ index 0000000..f1c6bba
 +            n = 1;
 +        }
 +    }
++    if (n == 0) g_stats.no_proj += 1;
++    const t2 = nowNs();
++    g_stats.locate += t2 - t1;
 +    const w = eyes[0].width;
 +    const h = eyes[0].height;
++    g_stats.w = w;
++    g_stats.h = h;
 +    if (fs.shouldRender != 0 and w != 0 and h != 0 and ensureSwapchain(w * @as(u32, @intCast(eyes.len)), h)) {
 +        var index: u32 = 0;
 +        if (check(x.xrAcquireSwapchainImage(g_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }, &index), "xrAcquireSwapchainImage")) {
@@ -772,6 +846,9 @@ index 0000000..f1c6bba
 +            }
 +        }
 +    }
++    const t3 = nowNs();
++    g_stats.acquire += t3 - t2;
++    defer g_stats.end += nowNs() - t3;
 +    const end: FrameEndInfo = .{ .displayTime = fs.predictedDisplayTime, .layerCount = n, .layers = if (n != 0) &layers else null };
 +    if (check(x.xrEndFrame(g_session, &end), "xrEndFrame")) {
 +        g_frames += 1;

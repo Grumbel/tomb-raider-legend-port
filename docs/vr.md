@@ -50,6 +50,8 @@ still alternates frames, as described below.
 | `WINS_XR` | off | `1` shows the game in the headset |
 | `WINS_XR_SCREEN_WIDTH` | `3.0` | Width of the virtual screen, in meters |
 | `WINS_XR_SCREEN_DISTANCE` | `2.5` | Distance of the virtual screen, in meters |
+| `WINS_XR_BACKGROUND` | `1` | `0` leaves out the dark projection layer behind the screen |
+| `WINS_XR_STATS` | `1` | `0` hides the per-second frame timings |
 | `XR_RUNTIME_JSON` | see below | OpenXR runtime manifest, which must be 32-bit |
 
 `winrun32` is a 32-bit process, so it can only load a 32-bit OpenXR

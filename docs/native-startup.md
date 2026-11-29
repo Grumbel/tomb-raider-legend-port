@@ -40,8 +40,8 @@ The launcher copies legacy options and saves from the previous
 `XDG_DATA_HOME` location without overwriting files in the new locations.
 
 Use `--menu-hook PATH` to load an experimental WINS build of the TR7
-menu hook at startup. To include a built module in the Nix launcher,
-use the `with-menu-hook` app with a `menu-hook` input override. See the
+menu hook at startup. Run `nix run .#with-menu-hook` from the checkout
+root to use the vendored TR7 Release build. See the
 [menu hook build and launch instructions](../external/README.md).
 
 Connect an SDL-compatible gamepad before running `nix run`. The flake

@@ -1,0 +1,51 @@
+# Tomb Raider Legend for Linux
+
+Runs the unmodified Windows build of *Tomb Raider: Legend* (2006) on
+x86-64 Linux without Wine. The game's i386 code runs natively under the
+[WINS](https://github.com/DannyBaanks/WINS) PE loader. Small Windows
+replacements provide the parts of the OS and DirectX the game uses:
+Direct3D 9 is translated to OpenGL, and windowing, input and audio go
+through SDL3 and PulseAudio. You need your own copy of the game.
+
+## Quick start
+
+On x86-64 Linux with Nix flakes:
+
+```sh
+nix run                                   # default install location
+nix run . -- "/path/to/Tomb Raider - Legend"
+nix run . -- --fullscreen --resolution 1920x1080
+nix run .#with-menu-hook                  # with the TRLAU menu hook (F8)
+WINS_STEREO=cross nix run                 # side-by-side stereo 3D
+```
+
+Saves go to `~/.local/state/tomb-raider-legend` and options to
+`~/.config/tomb-raider-legend`.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `flake.nix` | Builds WINS with the patch series and the launcher |
+| `native/` | Patches to WINS (`wins-*.patch`) and Legend-specific runtime code |
+| `external/WINS/` | Vendored WINS subtree |
+| `external/TRLAU-menu-hook/` | Vendored [TRLAU menu hook](https://github.com/TheIndra55/TRLAU-menu-hook), built for WINS |
+| `docs/` | Findings and usage notes |
+| `prototype/`, `tools/` | Early Wine-based probes and helper scripts |
+
+## Documentation
+
+- [Feasibility study](docs/feasibility.md): the first investigation
+  and the reasons for a native loader.
+- [Native startup](docs/native-startup.md): build options, settings,
+  environment variables and the fixes needed to reach gameplay.
+- [Performance](docs/performance.md): measurements and the plan to
+  speed up the Direct3D translation.
+- [Stereo 3D and VR](docs/vr.md): side-by-side stereo and the plan
+  for OpenXR through ALVR or SteamVR.
+- [Vendored sources](external/README.md): WINS and the menu hook,
+  their revisions and how to build them.
+
+## License
+
+The vendored projects keep their own licenses: see `external/`.

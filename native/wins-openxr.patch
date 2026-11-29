@@ -72,10 +72,10 @@ index 253c6b4..d090fd6 100644
      sdl.SDL_Quit();
 diff --git a/native/wins_xr.zig b/native/wins_xr.zig
 new file mode 100644
-index 0000000..87e0887
+index 0000000..af74522
 --- /dev/null
 +++ b/native/wins_xr.zig
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,596 @@
 +// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 +//! WINS_XR: show the presented image in an OpenXR headset, as a quad layer
 +//! (a virtual screen) in front of the viewer. Under WINS_STEREO each eye's
@@ -256,6 +256,24 @@ index 0000000..87e0887
 +    layerCount: u32,
 +    layers: ?[*]const *const anyopaque,
 +};
++const InstanceProperties = extern struct {
++    type: i32 = 32, // XR_TYPE_INSTANCE_PROPERTIES
++    next: ?*anyopaque = null,
++    runtimeVersion: u64 = 0,
++    runtimeName: [128]u8 = @splat(0),
++};
++const SystemProperties = extern struct {
++    type: i32 = 5, // XR_TYPE_SYSTEM_PROPERTIES
++    next: ?*anyopaque = null,
++    systemId: u64 = 0,
++    vendorId: u32 = 0,
++    systemName: [256]u8 = @splat(0),
++    maxSwapchainImageHeight: u32 = 0,
++    maxSwapchainImageWidth: u32 = 0,
++    maxLayerCount: u32 = 0,
++    orientationTracking: u32 = 0,
++    positionTracking: u32 = 0,
++};
 +const EventDataBuffer = extern struct {
 +    type: i32 = TYPE_EVENT_DATA_BUFFER,
 +    next: ?*const anyopaque = null,
@@ -278,12 +296,16 @@ index 0000000..87e0887
 +    std.debug.assert(@offsetOf(CompositionLayerQuad, "space") == 16);
 +    std.debug.assert(@offsetOf(CompositionLayerQuad, "subImage") == 28);
 +    std.debug.assert(@offsetOf(EventDataSessionStateChanged, "state") == 16);
++    std.debug.assert(@offsetOf(InstanceProperties, "runtimeName") == 16);
++    std.debug.assert(@sizeOf(SystemProperties) == 296);
 +}
 +
 +const Fns = struct {
 +    xrCreateInstance: *const fn (*const InstanceCreateInfo, *Handle) callconv(.c) Result,
 +    xrDestroyInstance: *const fn (Handle) callconv(.c) Result,
 +    xrResultToString: *const fn (Handle, Result, *[64]u8) callconv(.c) Result,
++    xrGetInstanceProperties: *const fn (Handle, *InstanceProperties) callconv(.c) Result,
++    xrGetSystemProperties: *const fn (Handle, u64, *SystemProperties) callconv(.c) Result,
 +    xrPollEvent: *const fn (Handle, *EventDataBuffer) callconv(.c) Result,
 +    xrGetSystem: *const fn (Handle, *const SystemGetInfo, *u64) callconv(.c) Result,
 +    xrGetOpenGLGraphicsRequirementsKHR: *const fn (Handle, u64, *GraphicsRequirementsOpenGL) callconv(.c) Result,
@@ -453,14 +475,26 @@ index 0000000..87e0887
 +        .enabledExtensionCount = extensions.len,
 +        .enabledExtensionNames = &extensions,
 +    };
++    // SteamVR starts here if it is not running yet, which can take a while.
++    std.debug.print("[WINS:XR] creating the instance (XR_RUNTIME_JSON={s})\n", .{getenv("XR_RUNTIME_JSON") orelse "unset"});
 +    if (!check(x.xrCreateInstance(&create, &g_instance), "xrCreateInstance")) return false;
 +    if (!loadFns(gipa, g_instance)) return false;
++    var props: InstanceProperties = .{};
++    if (x.xrGetInstanceProperties(g_instance, &props) >= 0)
++        std.debug.print("[WINS:XR] runtime \"{s}\" {d}.{d}.{d}\n", .{
++            std.mem.sliceTo(&props.runtimeName, 0), props.runtimeVersion >> 48,
++            (props.runtimeVersion >> 32) & 0xffff,  props.runtimeVersion & 0xffffffff,
++        });
 +
 +    if (!check(x.xrGetSystem(g_instance, &.{ .formFactor = FORM_FACTOR_HEAD_MOUNTED_DISPLAY }, &g_system), "xrGetSystem (is the headset connected?)")) return false;
++    var sys: SystemProperties = .{};
++    if (x.xrGetSystemProperties(g_instance, g_system, &sys) >= 0)
++        std.debug.print("[WINS:XR] system \"{s}\", max swapchain {d}x{d}\n", .{ std.mem.sliceTo(&sys.systemName, 0), sys.maxSwapchainImageWidth, sys.maxSwapchainImageHeight });
 +    var req: GraphicsRequirementsOpenGL = .{};
 +    if (!check(x.xrGetOpenGLGraphicsRequirementsKHR(g_instance, g_system, &req), "xrGetOpenGLGraphicsRequirementsKHR")) return false;
 +
 +    const binding = graphicsBinding() orelse return false;
++    std.debug.print("[WINS:XR] creating the session (display {*}, visual 0x{x}, drawable 0x{x})\n", .{ binding.xDisplay, binding.visualid, binding.glxDrawable });
 +    if (!check(x.xrCreateSession(g_instance, &.{ .next = &binding, .systemId = g_system }, &g_session), "xrCreateSession")) return false;
 +    if (!check(x.xrCreateReferenceSpace(g_session, &.{ .referenceSpaceType = REFERENCE_SPACE_TYPE_LOCAL }, &g_space), "xrCreateReferenceSpace")) return false;
 +

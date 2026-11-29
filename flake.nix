@@ -253,6 +253,9 @@
 
           export WINS_TR7_USE_DEFAULTS=1
           export LIBDECOR_PLUGIN_DIR="''${LIBDECOR_PLUGIN_DIR:-${legendDecorations}}"
+          # WINS submits GL calls on its own render thread. Mesa's GL
+          # marshalling adds costly client-array uploads to this path.
+          export mesa_glthread="''${mesa_glthread-false}"
           export LD_LIBRARY_PATH="/run/opengl-driver-32/lib:${pkgs32.mesa}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-/run/opengl-driver-32/lib/dri:${pkgs32.mesa}/lib/dri}"
           ${winrun32}/bin/winrun32 --run --ignore-missing-imports "$stage/trl.exe"

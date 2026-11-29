@@ -98,7 +98,5 @@ light work for radeonsi. The 7.5 µs per draw comes from how the
 translator feeds the driver, not from OpenGL itself. Persistent mapped
 buffers, cached state and a command queue fix that in OpenGL as well.
 A Vulkan backend would be a new translator the size of DXVK's D3D9 part.
-That is far more work than the fixes above. Reconsider Vulkan only if
-OpenGL blocks a needed feature. The most likely case is VR: SteamVR's
-OpenXR runtime on Linux supports Vulkan best. Test
-`XR_KHR_opengl_enable` early in VR stage 1 (see [vr.md](vr.md)).
+That is far more work than the fixes above. OpenGL also works for VR:
+other OpenGL applications already run fine on the target ALVR setup.

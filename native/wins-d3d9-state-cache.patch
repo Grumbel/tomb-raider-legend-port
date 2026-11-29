@@ -1,5 +1,5 @@
 diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
-index 84cdc2a..29641df 100644
+index 84cdc2a..a970858 100644
 --- a/native/wins_d3d9_gl.zig
 +++ b/native/wins_d3d9_gl.zig
 @@ -115,7 +115,7 @@ fn ensureEyeTargets(w: u32, h: u32) void {
@@ -46,7 +46,7 @@ index 84cdc2a..29641df 100644
      }
      if (g_depth != 0) {
          gl.glBindRenderbuffer(GL_RENDERBUFFER, g_depth);
-@@ -403,6 +403,130 @@ fn setEnabled(cap: host.GLenum, on: bool) void {
+@@ -403,6 +403,134 @@ fn setEnabled(cap: host.GLenum, on: bool) void {
      if (on) host.gl.glEnable(cap) else host.gl.glDisable(cap);
  }
  
@@ -70,6 +70,10 @@ index 84cdc2a..29641df 100644
 +var c_clip_mask: u32 = unknown;
 +const AttribKey = struct { buffer: u32, size: i32, ty: u32, normalized: u8, stride: u32, ptr: usize };
 +var c_attrib: [16]?AttribKey = @splat(null);
++/// The cache describes GL state only while a draw job runs. Other jobs
++/// (clear, present, copies) bind framebuffers and textures directly, so
++/// there the wrappers always call GL, and the next draw starts afresh.
++var c_in_draw: bool = false;
 +
 +fn cacheReset() void {
 +    c_gen +%= 1;
@@ -98,7 +102,7 @@ index 84cdc2a..29641df 100644
 +}
 +
 +fn activeTex(unit: usize) void {
-+    if (c_unit == unit) return;
++    if (c_in_draw and c_unit == unit) return;
 +    host.gl.glActiveTexture(0x84C0 + @as(host.GLenum, @intCast(unit)));
 +    c_unit = @intCast(unit);
 +}
@@ -113,7 +117,7 @@ index 84cdc2a..29641df 100644
 +
 +/// glBindTexture on the active unit, skipped when already bound.
 +fn bindTex(target: host.GLenum, name: host.GLuint) void {
-+    if (c_unit < 16) {
++    if (c_in_draw and c_unit < 16) {
 +        const slot = &c_tex[c_unit][texSlot(target)];
 +        if (slot.* == name) return;
 +        slot.* = name;
@@ -123,13 +127,13 @@ index 84cdc2a..29641df 100644
 +
 +fn bindBuf(target: host.GLenum, name: host.GLuint) void {
 +    const i: usize = if (target == GL_ELEMENT_ARRAY_BUFFER) 1 else 0;
-+    if (c_buffer[i] == name) return;
++    if (c_in_draw and c_buffer[i] == name) return;
 +    c_buffer[i] = name;
 +    host.gl.glBindBuffer(target, name);
 +}
 +
 +fn useProgram(name: host.GLuint) void {
-+    if (c_program == name) return;
++    if (c_in_draw and c_program == name) return;
 +    c_program = name;
 +    host.gl.glUseProgram(name);
 +}
@@ -177,7 +181,7 @@ index 84cdc2a..29641df 100644
  // ---- render targets ------------------------------------------------------------
  
  const RtFormat = struct { internal: host.GLint, format: host.GLenum, ty: host.GLenum, channels: u8 };
-@@ -437,7 +561,7 @@ fn allocRtTexture(name: *host.GLuint, format: u32, w: u32, h: u32, levels: usize
+@@ -437,7 +565,7 @@ fn allocRtTexture(name: *host.GLuint, format: u32, w: u32, h: u32, levels: usize
      const gl = &host.gl;
      const f = rtFormat(format);
      gl.glGenTextures(1, name);
@@ -186,7 +190,7 @@ index 84cdc2a..29641df 100644
      var l: usize = 0;
      while (l < levels) : (l += 1) {
          gl.glTexImage2D(GL_TEXTURE_2D, @intCast(l), f.internal, @intCast(@max(1, w >> @intCast(l))), @intCast(@max(1, h >> @intCast(l))), 0, f.format, f.ty, null);
-@@ -449,7 +573,7 @@ fn allocRtCubeTexture(name: *host.GLuint, format: u32, edge: u32, levels: usize)
+@@ -449,7 +577,7 @@ fn allocRtCubeTexture(name: *host.GLuint, format: u32, edge: u32, levels: usize)
      const gl = &host.gl;
      const f = rtFormat(format);
      gl.glGenTextures(1, name);
@@ -195,7 +199,7 @@ index 84cdc2a..29641df 100644
      for (0..6) |face| {
          var l: usize = 0;
          while (l < levels) : (l += 1) {
-@@ -514,7 +638,7 @@ fn colorOf(dev: *Device, s: *d3d.WinsSurface9, write: bool) ColorRef {
+@@ -514,7 +642,7 @@ fn colorOf(dev: *Device, s: *d3d.WinsSurface9, write: bool) ColorRef {
          s.gl_dirty = false;
          if (texFormat(s.format)) |tf| {
              if (!tf.compressed) {
@@ -204,7 +208,7 @@ index 84cdc2a..29641df 100644
                  uploadSurface2D(GL_TEXTURE_2D, 0, tf, s);
              }
          }
-@@ -533,7 +657,7 @@ fn uploadSurfaceJob(raw: ?*anyopaque) void {
+@@ -533,7 +661,7 @@ fn uploadSurfaceJob(raw: ?*anyopaque) void {
      if (d3d.deviceRenderTarget(j.dev)) |bb| {
          if (s == bb) {
              if (!tf.compressed and g_color != 0) {
@@ -213,7 +217,7 @@ index 84cdc2a..29641df 100644
                  host.gl.glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, @intCast(s.width), @intCast(s.height), 0, tf.format, tf.ty, s.data.ptr);
              }
              s.gl_dirty = false;
-@@ -546,7 +670,7 @@ fn uploadSurfaceJob(raw: ?*anyopaque) void {
+@@ -546,7 +674,7 @@ fn uploadSurfaceJob(raw: ?*anyopaque) void {
                  allocRtTexture(&t.gl_name, t.format, t.width, t.height, t.surfaces.len);
              } else {
                  host.gl.glGenTextures(1, &t.gl_name);
@@ -222,7 +226,7 @@ index 84cdc2a..29641df 100644
                  host.gl.glTexParameteri(GL_TEXTURE_2D, 0x813D, @intCast(t.surfaces.len - 1));
                  for (t.surfaces, 0..) |lvl_s, lvl| uploadSurface2D(GL_TEXTURE_2D, lvl, tf, lvl_s);
                  t.gl_dirty = false;
-@@ -554,7 +678,7 @@ fn uploadSurfaceJob(raw: ?*anyopaque) void {
+@@ -554,7 +682,7 @@ fn uploadSurfaceJob(raw: ?*anyopaque) void {
                  return;
              }
          }
@@ -231,7 +235,7 @@ index 84cdc2a..29641df 100644
          uploadSurface2D(GL_TEXTURE_2D, s.level, tf, s);
          t.gl_dirty = false;
          s.gl_dirty = false;
-@@ -562,14 +686,14 @@ fn uploadSurfaceJob(raw: ?*anyopaque) void {
+@@ -562,14 +690,14 @@ fn uploadSurfaceJob(raw: ?*anyopaque) void {
      }
      if (s.cube_parent) |ct| {
          if (ct.gl_name == 0) allocRtCubeTexture(&ct.gl_name, ct.format, ct.edge_length, ct.levels);
@@ -248,24 +252,26 @@ index 84cdc2a..29641df 100644
      uploadSurface2D(GL_TEXTURE_2D, 0, tf, s);
      s.gl_dirty = false;
  }
-@@ -604,7 +728,10 @@ var g_copy_fbo: [2]host.GLuint = .{ 0, 0 };
+@@ -604,7 +732,10 @@ var g_copy_fbo: [2]host.GLuint = .{ 0, 0 };
  fn bindTargets(dev: *Device) void {
      const gl = &host.gl;
      if (g_rt_fbo == 0) gl.glGenFramebuffers(1, &g_rt_fbo);
 -    gl.glBindFramebuffer(GL_FRAMEBUFFER, g_rt_fbo);
-+    if (c_fbo != g_rt_fbo) {
++    if (!c_in_draw or c_fbo != g_rt_fbo) {
 +        gl.glBindFramebuffer(GL_FRAMEBUFFER, g_rt_fbo);
 +        c_fbo = g_rt_fbo;
 +    }
      var want: [4]ColorRef = [_]ColorRef{.{ .tex = 0, .target = GL_TEXTURE_2D, .level = 0 }} ** 4;
      for (0..4) |i| {
          if (dev.render_targets[i]) |s| {
-@@ -723,11 +850,16 @@ fn applyTargetState(dev: *Device) void {
+@@ -723,11 +854,18 @@ fn applyTargetState(dev: *Device) void {
      const gl = &host.gl;
      bindTargets(dev);
      const vp = dev.viewport;
-+    if (c_viewport) |old| {
-+        if (std.mem.eql(u8, std.mem.asBytes(&old), std.mem.asBytes(&vp))) return;
++    if (c_in_draw) {
++        if (c_viewport) |old| {
++            if (std.mem.eql(u8, std.mem.asBytes(&old), std.mem.asBytes(&vp))) return;
++        }
 +    }
 +    c_viewport = vp;
      gl.glViewport(@intCast(vp.X), @intCast(vp.Y), @intCast(vp.Width), @intCast(vp.Height));
@@ -273,11 +279,11 @@ index 84cdc2a..29641df 100644
  }
  
  fn applyRenderStates(dev: *const Device) void {
-+    if (rsCached(dev)) return;
++    if (c_in_draw and rsCached(dev)) return;
      const gl = &host.gl;
      const rs = &dev.render_states;
      const has_depth = dev.bound_ds_surface != null or !dev.depth_stencil_explicit;
-@@ -922,7 +1054,7 @@ fn buildProgram(vs: *const d3d.WinsShader9, ps: *const d3d.WinsShader9) Program
+@@ -922,7 +1060,7 @@ fn buildProgram(vs: *const d3d.WinsShader9, ps: *const d3d.WinsShader9) Program
          std.debug.print("[WINS:D3D9:GL] translated shader pair does not link:\n{s}\n--- vertex ---\n{s}\n--- pixel ---\n{s}\n", .{ log[0..@intCast(@max(0, n))], tv.glsl, tp.glsl });
          return p;
      }
@@ -286,7 +292,7 @@ index 84cdc2a..29641df 100644
      for (tp.samplers, 0..) |k, i| {
          if (k == .none) continue;
          const name = std.fmt.bufPrintZ(&name_buf, "ps_s{d}", .{i}) catch continue;
-@@ -943,14 +1075,25 @@ fn buildProgram(vs: *const d3d.WinsShader9, ps: *const d3d.WinsShader9) Program
+@@ -943,14 +1081,25 @@ fn buildProgram(vs: *const d3d.WinsShader9, ps: *const d3d.WinsShader9) Program
      return p;
  }
  
@@ -317,7 +323,7 @@ index 84cdc2a..29641df 100644
  }
  
  // ---- textures ---------------------------------------------------------------
-@@ -992,7 +1135,7 @@ fn bindTexture(tex: *d3d.WinsTexture9) bool {
+@@ -992,7 +1141,7 @@ fn bindTexture(tex: *d3d.WinsTexture9) bool {
          // Rendered on the GPU: storage only, never uploaded from the CPU copy.
          const name = rtTextureName(tex, false);
          if (name.* == 0) allocRtTexture(name, tex.format, tex.width, tex.height, tex.surfaces.len);
@@ -326,7 +332,7 @@ index 84cdc2a..29641df 100644
          return true;
      }
      const tf = texFormat(tex.format) orelse {
-@@ -1003,7 +1146,7 @@ fn bindTexture(tex: *d3d.WinsTexture9) bool {
+@@ -1003,7 +1152,7 @@ fn bindTexture(tex: *d3d.WinsTexture9) bool {
          gl.glGenTextures(1, &tex.gl_name);
          tex.gl_dirty = true;
      }
@@ -335,7 +341,7 @@ index 84cdc2a..29641df 100644
      if (tex.gl_dirty) {
          tex.gl_dirty = false;
          for (tex.surfaces, 0..) |s, level| uploadSurface2D(GL_TEXTURE_2D, level, tf, s);
-@@ -1017,7 +1160,7 @@ fn bindCubeTexture(ct: *d3d.WinsCubeTexture9) bool {
+@@ -1017,7 +1166,7 @@ fn bindCubeTexture(ct: *d3d.WinsCubeTexture9) bool {
      const gl = &host.gl;
      if (ct.usage & d3d.D3DUSAGE_RENDERTARGET != 0) {
          if (ct.gl_name == 0) allocRtCubeTexture(&ct.gl_name, ct.format, ct.edge_length, ct.levels);
@@ -344,7 +350,7 @@ index 84cdc2a..29641df 100644
          return true;
      }
      const tf = texFormat(ct.format) orelse {
-@@ -1028,7 +1171,7 @@ fn bindCubeTexture(ct: *d3d.WinsCubeTexture9) bool {
+@@ -1028,7 +1177,7 @@ fn bindCubeTexture(ct: *d3d.WinsCubeTexture9) bool {
          gl.glGenTextures(1, &ct.gl_name);
          ct.gl_dirty = true;
      }
@@ -353,7 +359,7 @@ index 84cdc2a..29641df 100644
      if (ct.gl_dirty) {
          ct.gl_dirty = false;
          for (0..6) |face| {
-@@ -1053,7 +1196,7 @@ fn bindVolumeTexture(vt: *d3d.WinsVolumeTexture9) bool {
+@@ -1053,7 +1202,7 @@ fn bindVolumeTexture(vt: *d3d.WinsVolumeTexture9) bool {
          gl.glGenTextures(1, &vt.gl_name);
          vt.gl_dirty = true;
      }
@@ -362,7 +368,7 @@ index 84cdc2a..29641df 100644
      if (vt.gl_dirty) {
          vt.gl_dirty = false;
          for (vt.volumes, 0..) |v, level| {
-@@ -1079,7 +1222,7 @@ fn addressMode(v: u32) host.GLint {
+@@ -1079,7 +1228,7 @@ fn addressMode(v: u32) host.GLint {
  }
  
  fn applySampler(dev: *const Device, unit: usize, target: host.GLenum, levels: usize) void {
@@ -371,7 +377,7 @@ index 84cdc2a..29641df 100644
      const ss = &dev.sampler_states[unit];
      const mag_linear = ss[5] >= 2;
      const min_linear = ss[6] >= 2;
-@@ -1089,13 +1232,16 @@ fn applySampler(dev: *const Device, unit: usize, target: host.GLenum, levels: us
+@@ -1089,13 +1238,16 @@ fn applySampler(dev: *const Device, unit: usize, target: host.GLenum, levels: us
          1 => if (min_linear) 0x2701 else 0x2700, // *_MIPMAP_NEAREST
          else => if (min_linear) 0x2703 else 0x2702, // *_MIPMAP_LINEAR
      };
@@ -389,13 +395,13 @@ index 84cdc2a..29641df 100644
 +        .t = addressMode(ss[2]),
 +        .r = addressMode(ss[3]),
 +    });
-+    if (c_sampler[unit] == name) return;
++    if (c_in_draw and c_sampler[unit] == name) return;
 +    c_sampler[unit] = name;
 +    host.gl.glBindSampler(@intCast(unit), name);
  }
  
  const DeleteJob = struct { name: host.GLuint };
-@@ -1137,7 +1283,7 @@ fn attribFormat(decl_type: u8) ?AttribFormat {
+@@ -1137,7 +1289,7 @@ fn attribFormat(decl_type: u8) ?AttribFormat {
  }
  
  pub const DrawJob = struct {
@@ -404,7 +410,7 @@ index 84cdc2a..29641df 100644
      dev: *Device,
      prim: u32,
      indexed: bool,
-@@ -1186,14 +1332,14 @@ fn syncBuffer(target: host.GLenum, buf: anytype, lo: u64, hi: u64) host.GLuint {
+@@ -1186,14 +1338,14 @@ fn syncBuffer(target: host.GLenum, buf: anytype, lo: u64, hi: u64) host.GLuint {
      const usage: host.GLenum = if (buf.usage & d3d.D3DUSAGE_DYNAMIC != 0) 0x88E8 else 0x88E4; // DYNAMIC_DRAW, STATIC_DRAW
      if (buf.gl_name == 0) {
          gl.glGenBuffers(1, &buf.gl_name);
@@ -421,7 +427,7 @@ index 84cdc2a..29641df 100644
      if (buf.dirty_hi <= buf.dirty_lo) return buf.gl_name;
      // DISCARD: give the driver fresh storage instead of waiting on the old.
      if (buf.dirty_discard) {
-@@ -1244,13 +1390,27 @@ pub fn bufferGone(name: u32) void {
+@@ -1244,13 +1396,27 @@ pub fn bufferGone(name: u32) void {
  pub var prof_enabled: bool = false;
  const PROF_FRAMES = 120;
  const ProfPart = enum(usize) { state, uniforms, attribs, textures, call, clear, present, copies, queries, draw_total };
@@ -451,7 +457,7 @@ index 84cdc2a..29641df 100644
      var ts: std.os.linux.timespec = undefined;
      _ = std.os.linux.clock_gettime(.MONOTONIC, &ts);
      return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
-@@ -1259,36 +1419,44 @@ fn profNow() u64 {
+@@ -1259,36 +1425,44 @@ fn profNow() u64 {
  fn profLap(mark: *u64, part: ProfPart) void {
      if (!prof_enabled) return;
      const now = profNow();
@@ -509,7 +515,7 @@ index 84cdc2a..29641df 100644
  }
  
  fn indexBounds(comptime Index: type, indices: [*]align(1) const Index, count: usize) [2]u32 {
-@@ -1301,6 +1469,55 @@ fn indexBounds(comptime Index: type, indices: [*]align(1) const Index, count: us
+@@ -1301,6 +1475,55 @@ fn indexBounds(comptime Index: type, indices: [*]align(1) const Index, count: us
      return .{ lo, hi };
  }
  
@@ -565,7 +571,7 @@ index 84cdc2a..29641df 100644
  fn drawJob(raw: ?*anyopaque) void {
      const job: *DrawJob = @ptrCast(@alignCast(raw.?));
      var mark: u64 = if (prof_enabled) profNow() else 0;
-@@ -1308,10 +1525,11 @@ fn drawJob(raw: ?*anyopaque) void {
+@@ -1308,10 +1531,13 @@ fn drawJob(raw: ?*anyopaque) void {
      const started = mark;
      defer if (prof_enabled) {
          const elapsed = profNow() - started;
@@ -576,10 +582,12 @@ index 84cdc2a..29641df 100644
      };
      const gl = &host.gl;
 +    cacheBegin();
++    c_in_draw = true;
++    defer c_in_draw = false;
      const dev = job.dev;
      const elements: []const d3d.D3DVERTEXELEMENT9 = if (dev.use_fvf) dev.fvf_elements[0..] else if (dev.vertex_decl) |dcl| dcl.elements else return warnOnce(2, "a draw with neither a vertex declaration nor an FVF; skipped");
      const shape = vertexCount(job.prim, job.prim_count) orelse return;
-@@ -1339,21 +1557,38 @@ fn drawJob(raw: ?*anyopaque) void {
+@@ -1339,21 +1565,38 @@ fn drawJob(raw: ?*anyopaque) void {
      applyTargetState(dev);
      applyRenderStates(dev);
      profLap(&mark, .state);
@@ -625,7 +633,7 @@ index 84cdc2a..29641df 100644
  
      profLap(&mark, .uniforms);
      const first_u: u64 = @intCast(first);
-@@ -1379,11 +1614,16 @@ fn drawJob(raw: ?*anyopaque) void {
+@@ -1379,11 +1622,16 @@ fn drawJob(raw: ?*anyopaque) void {
              // With client arrays index i reads base + i*stride: fold the base vertex in.
              const origin: u64 = if (job.indexed) @as(u64, @intCast(job.base_vertex)) * src.stride else 0;
              if (src.buffer == 0) {
@@ -645,7 +653,7 @@ index 84cdc2a..29641df 100644
              }
              wanted |= @as(u16, 1) << @intCast(in.reg);
              found = true;
-@@ -1406,7 +1646,7 @@ fn drawJob(raw: ?*anyopaque) void {
+@@ -1406,7 +1654,7 @@ fn drawJob(raw: ?*anyopaque) void {
  
      for (prog.samplers, 0..) |kind, unit| {
          if (kind == .none) continue;
@@ -654,7 +662,7 @@ index 84cdc2a..29641df 100644
          const target: host.GLenum = switch (kind) {
              .tex2d => GL_TEXTURE_2D,
              .cube => GL_TEXTURE_CUBE_MAP,
-@@ -1414,43 +1654,43 @@ fn drawJob(raw: ?*anyopaque) void {
+@@ -1414,43 +1662,43 @@ fn drawJob(raw: ?*anyopaque) void {
              .none => continue,
          };
          const bound = dev.bound_textures[unit] orelse {
@@ -705,7 +713,7 @@ index 84cdc2a..29641df 100644
                      continue;
                  }
                  applySampler(dev, unit, target, vt.volumes.len);
-@@ -1487,7 +1727,7 @@ fn drawJob(raw: ?*anyopaque) void {
+@@ -1487,7 +1735,7 @@ fn drawJob(raw: ?*anyopaque) void {
              gl.glDrawElements(shape.mode, @intCast(count), index_type, @ptrFromInt(@as(usize, @intCast(begin))));
              return;
          }
@@ -714,7 +722,7 @@ index 84cdc2a..29641df 100644
          // The D3D bounds can include vertices this draw never references.
          const bounds = if (width == 4)
              indexBounds(u32, @ptrCast(indices), count)
-@@ -1910,7 +2150,7 @@ fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
+@@ -1910,7 +2158,7 @@ fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
          std.debug.print("[WINS:D3D9:GL] fixed-function program does not link:\n{s}\n", .{log[0..@intCast(@max(0, n))]});
          return p;
      }
@@ -723,7 +731,7 @@ index 84cdc2a..29641df 100644
      for (0..8) |i| {
          const name = std.fmt.bufPrintZ(&name_buf, "s{d}", .{i}) catch continue;
          const loc = gl.glGetUniformLocation(prog, name.ptr);
-@@ -1963,14 +2203,12 @@ fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
+@@ -1963,14 +2211,12 @@ fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
  
  fn fixedProgramFor(dev: *const Device, elements: []const d3d.D3DVERTEXELEMENT9, vs: ?*const d3d.WinsShader9) ?*const Program {
      const k = fixedKey(dev, elements);
@@ -743,7 +751,7 @@ index 84cdc2a..29641df 100644
  }
  
  fn matMul(a: [16]f32, b: [16]f32) [16]f32 {
-@@ -2165,8 +2403,7 @@ pub fn draw(job: *DrawJob) void {
+@@ -2165,8 +2411,7 @@ pub fn draw(job: *DrawJob) void {
      const started = profNow();
      host.run(&drawJob, job);
      const elapsed = profNow() - started;

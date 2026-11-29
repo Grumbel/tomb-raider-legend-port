@@ -36,7 +36,8 @@ nix run .#with-menu-hook -- "/path/to/game"
 WINS reads the MinGW module's PE TLS directory and checks all imports
 before calling any hook code. The current build still stops with
 `UnresolvedImports`. WINS prints the missing CRT, NT and window APIs
-in the startup log.
+in the startup log. The Nix build uses Dear ImGui's in-process clipboard
+and omits its optional DPI, DWM and Windows IME helpers.
 
 ## Building with MSVC
 

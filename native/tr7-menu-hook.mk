@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 
 CPPFLAGS += -DTR7 -DTR7_WINS -DNDEBUG -DIMGUI_IMPL_WIN32_DISABLE_GAMEPAD
+CPPFLAGS += -DIMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS
+CPPFLAGS += -DIMGUI_IMPL_WIN32_DISABLE_OPTIONAL_HELPERS -DIMGUI_IMPL_WIN32_DISABLE_IME_MESSAGES
 CPPFLAGS += -D__int8=char -D__int16=short -D__int32=int
 CPPFLAGS += -Isrc -Ivendor/imgui -Ivendor/imgui/backends -Ivendor/jitasm
 CPPFLAGS += -Ivendor/minhook/include -Ivendor/patterns -I.windows-headers
 CXXFLAGS += -std=c++17 -O2 -msse2 -fms-extensions -fno-operator-names -fpermissive
 CFLAGS += -O2
-LDLIBS += -ld3d9 -ldwmapi -lcomctl32 -limm32 -lgdi32
+LDLIBS += -ld3d9 -lcomctl32 -limm32
 
 # ScriptDebug is registered only in the Underworld build.
 hook_sources := $(filter-out src/modules/ScriptDebug.cpp,$(sort $(shell find src -name '*.cpp')))

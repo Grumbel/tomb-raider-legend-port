@@ -53,7 +53,8 @@
             ${./native/wins-fullscreen.patch} \
             ${./native/wins-legend-persistence.patch} \
             ${./native/wins-registry-fast-write.patch} \
-            ${./native/wins-tr7-menu-hook.patch}
+            ${./native/wins-tr7-menu-hook.patch} \
+            ${./native/wins-tr7-menu-imports.patch}
           runHook postPatch
         '';
 

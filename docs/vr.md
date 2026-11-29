@@ -32,6 +32,44 @@ and looked flat. Look for `[WINS:D3D9] stereo` in the log.
 image as `<path>-<frame>.ppm`, for swap-chain presents too. The log
 lists the frames as `capture:` lines.
 
+## Run in a headset
+
+```sh
+nix run . -- --vr                         # sets WINS_XR=1
+WINS_STEREO=parallel nix run . -- --vr    # 3D virtual screen
+```
+
+Start SteamVR (with ALVR) first. The game appears on a flat virtual
+screen 3 m wide, 2.5 m in front of where the headset was when the session
+started. The desktop window keeps showing the game. Under `WINS_STEREO`
+each eye sees only its own image, so the screen shows depth. That stereo
+still alternates frames, as described below.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WINS_XR` | off | `1` shows the game in the headset |
+| `WINS_XR_SCREEN_WIDTH` | `3.0` | Width of the virtual screen, in meters |
+| `WINS_XR_SCREEN_DISTANCE` | `2.5` | Distance of the virtual screen, in meters |
+| `XR_RUNTIME_JSON` | see below | OpenXR runtime manifest, which must be 32-bit |
+
+`winrun32` is a 32-bit process, so it can only load a 32-bit OpenXR
+runtime. SteamVR ships one: `bin/vrclient.so` is i386 and exports
+`xrNegotiateLoaderRuntimeInterface`, and `steamxr_linux32.json` points
+to it. The OpenXR loader looks for `active_runtime.i686.json` first.
+When that file is missing and `active_runtime.json` links to SteamVR,
+the launcher sets `XR_RUNTIME_JSON` to the 32-bit manifest next to it.
+
+The runtime takes the OpenGL context through GLX
+(`XR_KHR_opengl_enable` on Xlib), so `WINS_XR` makes SDL use its X11
+driver unless `SDL_VIDEO_DRIVER` says otherwise. On Wayland this runs
+under XWayland. If OpenXR cannot start, the log says why
+(`[WINS:XR] ...`) and the game runs in the window only.
+
+Each present waits for the headset's next frame (`xrWaitFrame`), which
+paces the game to the headset's refresh rate. While the game presents
+nothing, for example on loading screens, the headset gets no frames and
+the runtime may show its own loading view.
+
 ## How it works
 
 `native/wins-stereo.patch` implements alternate-frame stereo in the WINS
@@ -81,11 +119,9 @@ frame, as described in stage 2 below.
 
 ## Plan
 
-1. **OpenXR session.** Create an OpenXR instance on the WINS render
-   thread with `XR_KHR_opengl_enable`, using the existing GLX context.
-   ALVR runs through SteamVR's OpenXR runtime. Submit the presented
-   image to a quad layer first, as a large virtual screen. This tests
-   the session, swapchains and frame timing without touching the game.
+1. **OpenXR session.** Implemented in `native/wins-openxr.patch`
+   (`wins_xr.zig`), see "Run in a headset" above. It still needs a test
+   on the real headset.
 2. **Stereo from one game frame.** Record the draw stream of a frame
    and replay it once per eye, instead of alternating frames. The
    replay reuses the per-eye render targets above. Each eye's offset

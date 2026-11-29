@@ -1,0 +1,640 @@
+diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
+index a970858..a008cfb 100644
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -20,6 +20,7 @@ const std = @import("std");
+ const d3d = @import("wins_d3d9.zig");
+ const host = @import("wins_gl.zig");
+ const shader = @import("wins_d3d9_shader.zig");
++const xr = @import("wins_xr.zig");
+ 
+ const Device = d3d.WinsD3DDevice9;
+ 
+@@ -2483,9 +2484,21 @@ fn presentJob(raw: ?*anyopaque) void {
+         // Row 0 of the back buffer is the top of the picture; the window's row 0 is its bottom.
+         blitToWindow(g_w, g_h, host.width, host.height);
+     }
++    presentXr(g_fbo, g_w, g_h);
+     host.swap();
+ }
+ 
++/// Show the frame in the headset too (WINS_XR): the presented image, or under
++/// WINS_STEREO the latest image of each eye.
++fn presentXr(fbo: host.GLuint, w: u32, h: u32) void {
++    if (stereo_mode != .off) {
++        xr.present(&.{
++            .{ .fbo = g_eye_fbo[0], .width = g_eye_w, .height = g_eye_h },
++            .{ .fbo = g_eye_fbo[1], .width = g_eye_w, .height = g_eye_h },
++        });
++    } else xr.present(&.{.{ .fbo = fbo, .width = w, .height = h }});
++}
++
+ pub fn present(frame: u64) void {
+     var job: PresentJob = .{ .frame = frame };
+     host.run(&presentJob, &job);
+@@ -2511,6 +2524,7 @@ fn swapSurfaceJob(raw: ?*anyopaque) void {
+         gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+         blitToWindow(w, h, host.width, host.height);
+     }
++    presentXr(g_copy_fbo[0], w, h);
+     host.swap();
+     if (prof_enabled) {
+         profLap(&mark, .present);
+diff --git a/native/wins_gl.zig b/native/wins_gl.zig
+index 253c6b4..d090fd6 100644
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -6,6 +6,7 @@ const std = @import("std");
+ const linux = std.os.linux;
+ const input = @import("wins_dinput.zig");
+ const user32 = @import("wins_user32.zig");
++const xr = @import("wins_xr.zig");
+ 
+ const sdl = @import("wins_sdl3_bindings.zig");
+ 
+@@ -290,6 +291,9 @@ fn surfaceError(operation: []const u8) bool {
+ fn openSurface(args: *const StartArgs) bool {
+     preferDiscreteGpu();
+     _ = sdl.SDL_SetHint(sdl.SDL_HINT_MOUSE_EMULATE_WARP_WITH_RELATIVE, "0");
++    // OpenXR runtimes take an OpenGL context through GLX (XR_KHR_opengl_enable
++    // on Xlib), so a headset needs SDL's X11 driver, under XWayland if need be.
++    if (xr.requested() and getenv("SDL_VIDEO_DRIVER") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "x11");
+     if (!sdl.SDL_InitSubSystem(sdl.SDL_INIT_VIDEO)) return surfaceError("SDL video initialization failed");
+     // Depth and stencil live in the renderer's framebuffer object.
+     for ([_]sdl.SDL_GLAttr{ sdl.SDL_GL_RED_SIZE, sdl.SDL_GL_GREEN_SIZE, sdl.SDL_GL_BLUE_SIZE }) |attr|
+@@ -343,6 +347,7 @@ pub fn serveGuest(comptime guest: fn (std.process.Init) anyerror!void, init: std
+     const worker = try std.Thread.spawn(.{}, Worker.execute, .{ init, &result });
+     serve();
+     worker.join();
++    if (g_context != null) xr.shutdown();
+     if (g_context != null) _ = sdl.SDL_GL_DestroyContext(g_context);
+     if (g_window != null) sdl.SDL_DestroyWindow(g_window);
+     sdl.SDL_Quit();
+diff --git a/native/wins_xr.zig b/native/wins_xr.zig
+new file mode 100644
+index 0000000..87e0887
+--- /dev/null
++++ b/native/wins_xr.zig
+@@ -0,0 +1,562 @@
++// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
++//! WINS_XR: show the presented image in an OpenXR headset, as a quad layer
++//! (a virtual screen) in front of the viewer. Under WINS_STEREO each eye's
++//! image goes to its own quad layer, visible to that eye only.
++//!
++//! Everything here runs on the render thread with the window's GLX context
++//! current. The loader (libopenxr_loader.so.1) is opened at run time, so
++//! builds without VR need neither the loader nor a runtime. winrun32 is a
++//! 32-bit process and needs a 32-bit runtime: SteamVR ships one as
++//! steamxr_linux32.json.
++//!
++//! OpenXR handles are 64-bit integers on 32-bit platforms. Zig lays out u64
++//! in extern structs with the i386 C ABI's 4-byte alignment, so the structs
++//! below match openxr.h.
++
++const std = @import("std");
++const host = @import("wins_gl.zig");
++const sdl = @import("wins_sdl3_bindings.zig");
++
++extern fn getenv(name: [*:0]const u8) ?[*:0]const u8;
++extern fn dlopen(file: [*:0]const u8, mode: c_int) ?*anyopaque;
++extern fn dlsym(handle: ?*anyopaque, name: [*:0]const u8) ?*anyopaque;
++extern fn dlerror() ?[*:0]const u8;
++
++// ---- OpenXR declarations (openxr.h 1.1, subset) ------------------------------
++
++const Result = i32;
++const Handle = u64;
++const Time = i64;
++
++const TYPE_INSTANCE_CREATE_INFO: i32 = 3;
++const TYPE_SYSTEM_GET_INFO: i32 = 4;
++const TYPE_SESSION_CREATE_INFO: i32 = 8;
++const TYPE_SWAPCHAIN_CREATE_INFO: i32 = 9;
++const TYPE_SESSION_BEGIN_INFO: i32 = 10;
++const TYPE_FRAME_END_INFO: i32 = 12;
++const TYPE_EVENT_DATA_BUFFER: i32 = 16;
++const TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING: i32 = 17;
++const TYPE_EVENT_DATA_SESSION_STATE_CHANGED: i32 = 18;
++const TYPE_FRAME_WAIT_INFO: i32 = 33;
++const TYPE_COMPOSITION_LAYER_QUAD: i32 = 36;
++const TYPE_REFERENCE_SPACE_CREATE_INFO: i32 = 37;
++const TYPE_FRAME_STATE: i32 = 44;
++const TYPE_FRAME_BEGIN_INFO: i32 = 46;
++const TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO: i32 = 55;
++const TYPE_SWAPCHAIN_IMAGE_WAIT_INFO: i32 = 56;
++const TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO: i32 = 57;
++const TYPE_GRAPHICS_BINDING_OPENGL_XLIB_KHR: i32 = 1000023001;
++const TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR: i32 = 1000023004;
++const TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR: i32 = 1000023005;
++
++const SESSION_STATE_READY: i32 = 2;
++const SESSION_STATE_STOPPING: i32 = 6;
++const SESSION_STATE_LOSS_PENDING: i32 = 7;
++const SESSION_STATE_EXITING: i32 = 8;
++
++const FORM_FACTOR_HEAD_MOUNTED_DISPLAY: i32 = 1;
++const VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO: i32 = 2;
++const ENVIRONMENT_BLEND_MODE_OPAQUE: i32 = 1;
++const REFERENCE_SPACE_TYPE_LOCAL: i32 = 2;
++const EYE_VISIBILITY_BOTH: i32 = 0;
++const EYE_VISIBILITY_LEFT: i32 = 1;
++const EYE_VISIBILITY_RIGHT: i32 = 2;
++const SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT: u64 = 0x01;
++const SWAPCHAIN_USAGE_TRANSFER_DST_BIT: u64 = 0x10;
++const INFINITE_DURATION: i64 = 0x7fffffffffffffff;
++const EVENT_UNAVAILABLE: Result = 4;
++
++fn makeVersion(major: u64, minor: u64, patch: u64) u64 {
++    return (major << 48) | (minor << 32) | patch;
++}
++
++const ApplicationInfo = extern struct {
++    applicationName: [128]u8,
++    applicationVersion: u32,
++    engineName: [128]u8,
++    engineVersion: u32,
++    apiVersion: u64,
++};
++const InstanceCreateInfo = extern struct {
++    type: i32 = TYPE_INSTANCE_CREATE_INFO,
++    next: ?*const anyopaque = null,
++    createFlags: u64 = 0,
++    applicationInfo: ApplicationInfo,
++    enabledApiLayerCount: u32 = 0,
++    enabledApiLayerNames: ?[*]const [*:0]const u8 = null,
++    enabledExtensionCount: u32 = 0,
++    enabledExtensionNames: ?[*]const [*:0]const u8 = null,
++};
++const SystemGetInfo = extern struct {
++    type: i32 = TYPE_SYSTEM_GET_INFO,
++    next: ?*const anyopaque = null,
++    formFactor: i32,
++};
++const GraphicsRequirementsOpenGL = extern struct {
++    type: i32 = TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR,
++    next: ?*anyopaque = null,
++    minApiVersionSupported: u64 = 0,
++    maxApiVersionSupported: u64 = 0,
++};
++const GraphicsBindingOpenGLXlib = extern struct {
++    type: i32 = TYPE_GRAPHICS_BINDING_OPENGL_XLIB_KHR,
++    next: ?*const anyopaque = null,
++    xDisplay: ?*anyopaque,
++    visualid: u32,
++    glxFBConfig: ?*anyopaque,
++    glxDrawable: c_ulong,
++    glxContext: ?*anyopaque,
++};
++const SessionCreateInfo = extern struct {
++    type: i32 = TYPE_SESSION_CREATE_INFO,
++    next: ?*const anyopaque = null,
++    createFlags: u64 = 0,
++    systemId: u64,
++};
++const SessionBeginInfo = extern struct {
++    type: i32 = TYPE_SESSION_BEGIN_INFO,
++    next: ?*const anyopaque = null,
++    primaryViewConfigurationType: i32,
++};
++const Quaternion = extern struct { x: f32 = 0, y: f32 = 0, z: f32 = 0, w: f32 = 1 };
++const Vector3 = extern struct { x: f32 = 0, y: f32 = 0, z: f32 = 0 };
++const Pose = extern struct { orientation: Quaternion = .{}, position: Vector3 = .{} };
++const ReferenceSpaceCreateInfo = extern struct {
++    type: i32 = TYPE_REFERENCE_SPACE_CREATE_INFO,
++    next: ?*const anyopaque = null,
++    referenceSpaceType: i32,
++    poseInReferenceSpace: Pose = .{},
++};
++const SwapchainCreateInfo = extern struct {
++    type: i32 = TYPE_SWAPCHAIN_CREATE_INFO,
++    next: ?*const anyopaque = null,
++    createFlags: u64 = 0,
++    usageFlags: u64,
++    format: i64,
++    sampleCount: u32 = 1,
++    width: u32,
++    height: u32,
++    faceCount: u32 = 1,
++    arraySize: u32 = 1,
++    mipCount: u32 = 1,
++};
++const SwapchainImageOpenGL = extern struct {
++    type: i32 = TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR,
++    next: ?*anyopaque = null,
++    image: u32 = 0,
++};
++const InfoHeader = extern struct { type: i32, next: ?*const anyopaque = null };
++const SwapchainImageWaitInfo = extern struct {
++    type: i32 = TYPE_SWAPCHAIN_IMAGE_WAIT_INFO,
++    next: ?*const anyopaque = null,
++    timeout: i64,
++};
++const FrameState = extern struct {
++    type: i32 = TYPE_FRAME_STATE,
++    next: ?*anyopaque = null,
++    predictedDisplayTime: Time = 0,
++    predictedDisplayPeriod: i64 = 0,
++    shouldRender: u32 = 0,
++};
++const Rect2Di = extern struct { x: i32, y: i32, width: i32, height: i32 };
++const SwapchainSubImage = extern struct { swapchain: Handle, imageRect: Rect2Di, imageArrayIndex: u32 = 0 };
++const CompositionLayerQuad = extern struct {
++    type: i32 = TYPE_COMPOSITION_LAYER_QUAD,
++    next: ?*const anyopaque = null,
++    layerFlags: u64 = 0,
++    space: Handle,
++    eyeVisibility: i32,
++    subImage: SwapchainSubImage,
++    pose: Pose,
++    size: [2]f32,
++};
++const FrameEndInfo = extern struct {
++    type: i32 = TYPE_FRAME_END_INFO,
++    next: ?*const anyopaque = null,
++    displayTime: Time,
++    environmentBlendMode: i32 = ENVIRONMENT_BLEND_MODE_OPAQUE,
++    layerCount: u32,
++    layers: ?[*]const *const anyopaque,
++};
++const EventDataBuffer = extern struct {
++    type: i32 = TYPE_EVENT_DATA_BUFFER,
++    next: ?*const anyopaque = null,
++    varying: [4000]u8 = undefined,
++};
++const EventDataSessionStateChanged = extern struct {
++    type: i32,
++    next: ?*const anyopaque,
++    session: Handle,
++    state: i32,
++    time: Time,
++};
++
++comptime {
++    // Sizes from openxr.h compiled for i386.
++    std.debug.assert(@sizeOf(ApplicationInfo) == 272);
++    std.debug.assert(@offsetOf(InstanceCreateInfo, "applicationInfo") == 16);
++    std.debug.assert(@offsetOf(SessionCreateInfo, "systemId") == 16);
++    std.debug.assert(@offsetOf(SwapchainCreateInfo, "format") == 24);
++    std.debug.assert(@offsetOf(CompositionLayerQuad, "space") == 16);
++    std.debug.assert(@offsetOf(CompositionLayerQuad, "subImage") == 28);
++    std.debug.assert(@offsetOf(EventDataSessionStateChanged, "state") == 16);
++}
++
++const Fns = struct {
++    xrCreateInstance: *const fn (*const InstanceCreateInfo, *Handle) callconv(.c) Result,
++    xrDestroyInstance: *const fn (Handle) callconv(.c) Result,
++    xrResultToString: *const fn (Handle, Result, *[64]u8) callconv(.c) Result,
++    xrPollEvent: *const fn (Handle, *EventDataBuffer) callconv(.c) Result,
++    xrGetSystem: *const fn (Handle, *const SystemGetInfo, *u64) callconv(.c) Result,
++    xrGetOpenGLGraphicsRequirementsKHR: *const fn (Handle, u64, *GraphicsRequirementsOpenGL) callconv(.c) Result,
++    xrCreateSession: *const fn (Handle, *const SessionCreateInfo, *Handle) callconv(.c) Result,
++    xrDestroySession: *const fn (Handle) callconv(.c) Result,
++    xrBeginSession: *const fn (Handle, *const SessionBeginInfo) callconv(.c) Result,
++    xrEndSession: *const fn (Handle) callconv(.c) Result,
++    xrRequestExitSession: *const fn (Handle) callconv(.c) Result,
++    xrCreateReferenceSpace: *const fn (Handle, *const ReferenceSpaceCreateInfo, *Handle) callconv(.c) Result,
++    xrEnumerateSwapchainFormats: *const fn (Handle, u32, *u32, ?[*]i64) callconv(.c) Result,
++    xrCreateSwapchain: *const fn (Handle, *const SwapchainCreateInfo, *Handle) callconv(.c) Result,
++    xrDestroySwapchain: *const fn (Handle) callconv(.c) Result,
++    xrEnumerateSwapchainImages: *const fn (Handle, u32, *u32, ?[*]SwapchainImageOpenGL) callconv(.c) Result,
++    xrAcquireSwapchainImage: *const fn (Handle, *const InfoHeader, *u32) callconv(.c) Result,
++    xrWaitSwapchainImage: *const fn (Handle, *const SwapchainImageWaitInfo) callconv(.c) Result,
++    xrReleaseSwapchainImage: *const fn (Handle, *const InfoHeader) callconv(.c) Result,
++    xrWaitFrame: *const fn (Handle, *const InfoHeader, *FrameState) callconv(.c) Result,
++    xrBeginFrame: *const fn (Handle, *const InfoHeader) callconv(.c) Result,
++    xrEndFrame: *const fn (Handle, *const FrameEndInfo) callconv(.c) Result,
++};
++const GetInstanceProcAddr = *const fn (Handle, [*:0]const u8, *?*const anyopaque) callconv(.c) Result;
++
++// ---- GLX (only what the graphics binding needs) -------------------------------
++
++const GLX_SCREEN: c_int = 0x800C;
++const GLX_FBCONFIG_ID: c_int = 0x8013;
++const XVisualInfo = extern struct { visual: ?*anyopaque, visualid: c_ulong, screen: c_int, depth: c_int };
++const Glx = struct {
++    glXGetCurrentDisplay: *const fn () callconv(.c) ?*anyopaque,
++    glXGetCurrentContext: *const fn () callconv(.c) ?*anyopaque,
++    glXGetCurrentDrawable: *const fn () callconv(.c) c_ulong,
++    glXQueryContext: *const fn (?*anyopaque, ?*anyopaque, c_int, *c_int) callconv(.c) c_int,
++    glXChooseFBConfig: *const fn (?*anyopaque, c_int, [*]const c_int, *c_int) callconv(.c) ?[*]?*anyopaque,
++    glXGetVisualFromFBConfig: *const fn (?*anyopaque, ?*anyopaque) callconv(.c) ?*XVisualInfo,
++};
++
++// ---- state -------------------------------------------------------------------
++
++const State = enum { unknown, off, idle, running };
++var g_state: State = .unknown;
++var x: Fns = undefined;
++var g_instance: Handle = 0;
++var g_session: Handle = 0;
++var g_space: Handle = 0;
++var g_system: u64 = 0;
++var g_format: i64 = 0;
++var g_swapchain: Handle = 0;
++var g_images: [8]SwapchainImageOpenGL = @splat(.{});
++var g_image_count: u32 = 0;
++var g_sc_w: u32 = 0;
++var g_sc_h: u32 = 0;
++var g_fbo: host.GLuint = 0;
++/// Size and distance of the virtual screen, in meters.
++var g_screen_width: f32 = 3.0;
++var g_screen_distance: f32 = 2.5;
++var g_frames: u64 = 0;
++
++/// Whether WINS_XR asks for a headset. Read before the window opens, which
++/// must then use X11 and GLX: the runtime takes a GLX context.
++pub fn requested() bool {
++    const v = getenv("WINS_XR") orelse return false;
++    const s = std.mem.span(v);
++    return s.len != 0 and !std.mem.eql(u8, s, "0");
++}
++
++fn envFloat(name: [*:0]const u8, default: f32) f32 {
++    const v = getenv(name) orelse return default;
++    const f = std.fmt.parseFloat(f32, std.mem.span(v)) catch return default;
++    return if (f > 0) f else default;
++}
++
++fn check(r: Result, what: []const u8) bool {
++    if (r >= 0) return true;
++    var buf: [64]u8 = @splat(0);
++    if (g_instance != 0) _ = x.xrResultToString(g_instance, r, &buf);
++    var name: []const u8 = std.mem.sliceTo(&buf, 0);
++    // xrResultToString needs an instance; name the failures that come before one.
++    if (name.len == 0) name = switch (r) {
++        -51 => "XR_ERROR_RUNTIME_UNAVAILABLE (no 32-bit runtime, or it failed to start)",
++        -9 => "XR_ERROR_EXTENSION_NOT_PRESENT (the runtime has no XR_KHR_opengl_enable)",
++        else => "?",
++    };
++    std.debug.print("[WINS:XR] {s} failed: {s} ({d})\n", .{ what, name, r });
++    return false;
++}
++
++fn loadFns(gipa: GetInstanceProcAddr, instance: Handle) bool {
++    inline for (std.meta.fields(Fns)) |f| {
++        var p: ?*const anyopaque = null;
++        if (gipa(instance, f.name ++ "", &p) < 0 or p == null) {
++            if (instance != 0 or comptime std.mem.eql(u8, f.name, "xrCreateInstance")) {
++                std.debug.print("[WINS:XR] the runtime has no " ++ f.name ++ "\n", .{});
++                return false;
++            }
++        } else @field(x, f.name) = @ptrCast(p.?);
++    }
++    return true;
++}
++
++fn loadGlx(glx: *Glx) bool {
++    inline for (std.meta.fields(Glx)) |f| {
++        const p = sdl.SDL_GL_GetProcAddress(f.name ++ "") orelse {
++            std.debug.print("[WINS:XR] no " ++ f.name ++ ": the window needs SDL's X11 driver with GLX\n", .{});
++            return false;
++        };
++        @field(glx, f.name) = @ptrCast(@alignCast(p));
++    }
++    return true;
++}
++
++fn graphicsBinding() ?GraphicsBindingOpenGLXlib {
++    var glx: Glx = undefined;
++    if (!loadGlx(&glx)) return null;
++    const dpy = glx.glXGetCurrentDisplay();
++    const ctx = glx.glXGetCurrentContext();
++    if (dpy == null or ctx == null) {
++        std.debug.print("[WINS:XR] no current GLX context: the window needs SDL's X11 driver with GLX\n", .{});
++        return null;
++    }
++    var id: c_int = 0;
++    var screen: c_int = 0;
++    _ = glx.glXQueryContext(dpy, ctx, GLX_FBCONFIG_ID, &id);
++    _ = glx.glXQueryContext(dpy, ctx, GLX_SCREEN, &screen);
++    const attribs = [_]c_int{ GLX_FBCONFIG_ID, id, 0 };
++    var n: c_int = 0;
++    var config: ?*anyopaque = null;
++    var visual: u32 = 0;
++    if (glx.glXChooseFBConfig(dpy, screen, &attribs, &n)) |configs| {
++        if (n > 0) config = configs[0];
++    }
++    if (config != null) {
++        if (glx.glXGetVisualFromFBConfig(dpy, config)) |vi| visual = @truncate(vi.visualid);
++    }
++    return .{
++        .xDisplay = dpy,
++        .visualid = visual,
++        .glxFBConfig = config,
++        .glxDrawable = glx.glXGetCurrentDrawable(),
++        .glxContext = ctx,
++    };
++}
++
++fn setup() bool {
++    // dlopen from winrun32 itself, so that its RUNPATH finds the loader.
++    const lib = dlopen("libopenxr_loader.so.1", 2) orelse { // RTLD_NOW
++        std.debug.print("[WINS:XR] cannot load the OpenXR loader: {s}\n", .{dlerror() orelse "?"});
++        return false;
++    };
++    const gipa: GetInstanceProcAddr = @ptrCast(dlsym(lib, "xrGetInstanceProcAddr") orelse {
++        std.debug.print("[WINS:XR] the loader has no xrGetInstanceProcAddr\n", .{});
++        return false;
++    });
++    if (!loadFns(gipa, 0)) return false;
++
++    var app: ApplicationInfo = .{
++        .applicationName = @splat(0),
++        .applicationVersion = 1,
++        .engineName = @splat(0),
++        .engineVersion = 1,
++        .apiVersion = makeVersion(1, 0, 0),
++    };
++    @memcpy(app.applicationName[0..18], "Tomb Raider Legend");
++    @memcpy(app.engineName[0..4], "WINS");
++    const extensions = [_][*:0]const u8{"XR_KHR_opengl_enable"};
++    const create: InstanceCreateInfo = .{
++        .applicationInfo = app,
++        .enabledExtensionCount = extensions.len,
++        .enabledExtensionNames = &extensions,
++    };
++    if (!check(x.xrCreateInstance(&create, &g_instance), "xrCreateInstance")) return false;
++    if (!loadFns(gipa, g_instance)) return false;
++
++    if (!check(x.xrGetSystem(g_instance, &.{ .formFactor = FORM_FACTOR_HEAD_MOUNTED_DISPLAY }, &g_system), "xrGetSystem (is the headset connected?)")) return false;
++    var req: GraphicsRequirementsOpenGL = .{};
++    if (!check(x.xrGetOpenGLGraphicsRequirementsKHR(g_instance, g_system, &req), "xrGetOpenGLGraphicsRequirementsKHR")) return false;
++
++    const binding = graphicsBinding() orelse return false;
++    if (!check(x.xrCreateSession(g_instance, &.{ .next = &binding, .systemId = g_system }, &g_session), "xrCreateSession")) return false;
++    if (!check(x.xrCreateReferenceSpace(g_session, &.{ .referenceSpaceType = REFERENCE_SPACE_TYPE_LOCAL }, &g_space), "xrCreateReferenceSpace")) return false;
++
++    var formats: [64]i64 = undefined;
++    var count: u32 = 0;
++    if (!check(x.xrEnumerateSwapchainFormats(g_session, formats.len, &count, &formats), "xrEnumerateSwapchainFormats")) return false;
++    // The game's image holds sRGB-encoded values, and a blit copies them
++    // unchanged: an sRGB swapchain tells the compositor how to read them.
++    for ([_]i64{ 0x8C43, 0x8058 }) |want| { // GL_SRGB8_ALPHA8, GL_RGBA8
++        for (formats[0..@min(count, formats.len)]) |f| {
++            if (f == want) {
++                g_format = f;
++                break;
++            }
++        }
++        if (g_format != 0) break;
++    }
++    if (g_format == 0) {
++        std.debug.print("[WINS:XR] the runtime offers neither GL_SRGB8_ALPHA8 nor GL_RGBA8 swapchains\n", .{});
++        return false;
++    }
++    if (g_fbo == 0) host.gl.glGenFramebuffers(1, &g_fbo);
++    g_screen_width = envFloat("WINS_XR_SCREEN_WIDTH", g_screen_width);
++    g_screen_distance = envFloat("WINS_XR_SCREEN_DISTANCE", g_screen_distance);
++    std.debug.print("[WINS:XR] session created (OpenGL {d}.{d} to {d}.{d}, format 0x{x}); screen {d} m wide at {d} m\n", .{
++        req.minApiVersionSupported >> 48,        (req.minApiVersionSupported >> 32) & 0xffff,
++        req.maxApiVersionSupported >> 48,        (req.maxApiVersionSupported >> 32) & 0xffff,
++        g_format,                                g_screen_width,
++        g_screen_distance,
++    });
++    return true;
++}
++
++fn teardown() void {
++    if (g_swapchain != 0) _ = x.xrDestroySwapchain(g_swapchain);
++    if (g_session != 0) _ = x.xrDestroySession(g_session);
++    if (g_instance != 0) _ = x.xrDestroyInstance(g_instance);
++    g_swapchain = 0;
++    g_session = 0;
++    g_instance = 0;
++}
++
++fn pollEvents() void {
++    while (g_state == .idle or g_state == .running) {
++        var ev: EventDataBuffer = .{};
++        const r = x.xrPollEvent(g_instance, &ev);
++        if (r == EVENT_UNAVAILABLE or !check(r, "xrPollEvent")) return;
++        switch (ev.type) {
++            TYPE_EVENT_DATA_SESSION_STATE_CHANGED => {
++                const sc: *const EventDataSessionStateChanged = @ptrCast(@alignCast(&ev));
++                switch (sc.state) {
++                    SESSION_STATE_READY => if (check(x.xrBeginSession(g_session, &.{ .primaryViewConfigurationType = VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO }), "xrBeginSession")) {
++                        g_state = .running;
++                        std.debug.print("[WINS:XR] session running\n", .{});
++                    },
++                    SESSION_STATE_STOPPING => {
++                        _ = check(x.xrEndSession(g_session), "xrEndSession");
++                        g_state = .idle;
++                        std.debug.print("[WINS:XR] session stopped\n", .{});
++                    },
++                    SESSION_STATE_EXITING, SESSION_STATE_LOSS_PENDING => {
++                        std.debug.print("[WINS:XR] session ended by the runtime; showing the window only\n", .{});
++                        teardown();
++                        g_state = .off;
++                    },
++                    else => {},
++                }
++            },
++            TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING => {
++                std.debug.print("[WINS:XR] the runtime is going away; showing the window only\n", .{});
++                teardown();
++                g_state = .off;
++            },
++            else => {},
++        }
++    }
++}
++
++fn ensureSwapchain(w: u32, h: u32) bool {
++    if (g_swapchain != 0 and g_sc_w == w and g_sc_h == h) return true;
++    if (g_swapchain != 0) _ = x.xrDestroySwapchain(g_swapchain);
++    g_swapchain = 0;
++    const info: SwapchainCreateInfo = .{
++        .usageFlags = SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | SWAPCHAIN_USAGE_TRANSFER_DST_BIT,
++        .format = g_format,
++        .width = w,
++        .height = h,
++    };
++    if (!check(x.xrCreateSwapchain(g_session, &info, &g_swapchain), "xrCreateSwapchain")) return false;
++    g_images = @splat(.{});
++    if (!check(x.xrEnumerateSwapchainImages(g_swapchain, g_images.len, &g_image_count, &g_images), "xrEnumerateSwapchainImages")) {
++        _ = x.xrDestroySwapchain(g_swapchain);
++        g_swapchain = 0;
++        return false;
++    }
++    g_sc_w = w;
++    g_sc_h = h;
++    std.debug.print("[WINS:XR] swapchain {d}x{d}, {d} images\n", .{ w, h, g_image_count });
++    return true;
++}
++
++/// One image to show: a framebuffer holding a `width` x `height` picture
++/// whose row 0 is the top, as the D3D9 renderer keeps it.
++pub const Eye = struct { fbo: host.GLuint, width: u32, height: u32 };
++
++/// Hand the finished frame to the headset: one image for both eyes, or one
++/// per eye. Waits for the headset's next frame, which paces the game to the
++/// display. Leaves GL_DRAW_FRAMEBUFFER bound to 0 and changes
++/// GL_READ_FRAMEBUFFER.
++pub fn present(eyes: []const Eye) void {
++    if (g_state == .unknown) {
++        g_state = .off;
++        if (!requested()) return;
++        if (setup()) g_state = .idle else {
++            teardown();
++            std.debug.print("[WINS:XR] OpenXR is unavailable; showing the window only\n", .{});
++        }
++    }
++    if (g_state == .off) return;
++    pollEvents();
++    if (g_state != .running) return;
++
++    var fs: FrameState = .{};
++    if (!check(x.xrWaitFrame(g_session, &.{ .type = TYPE_FRAME_WAIT_INFO }, &fs), "xrWaitFrame")) return;
++    if (!check(x.xrBeginFrame(g_session, &.{ .type = TYPE_FRAME_BEGIN_INFO }), "xrBeginFrame")) return;
++
++    var quads: [2]CompositionLayerQuad = undefined;
++    var layers: [2]*const anyopaque = undefined;
++    var n: u32 = 0;
++    const w = eyes[0].width;
++    const h = eyes[0].height;
++    if (fs.shouldRender != 0 and w != 0 and h != 0 and ensureSwapchain(w * @as(u32, @intCast(eyes.len)), h)) {
++        var index: u32 = 0;
++        if (check(x.xrAcquireSwapchainImage(g_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }, &index), "xrAcquireSwapchainImage")) {
++            if (check(x.xrWaitSwapchainImage(g_swapchain, &.{ .timeout = INFINITE_DURATION }), "xrWaitSwapchainImage")) {
++                const gl = &host.gl;
++                gl.glBindFramebuffer(0x8CA9, g_fbo); // GL_DRAW_FRAMEBUFFER
++                gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, g_images[index].image, 0);
++                for (eyes, 0..) |eye, i| {
++                    const x0: i32 = @intCast(i * w);
++                    gl.glBindFramebuffer(0x8CA8, eye.fbo); // GL_READ_FRAMEBUFFER
++                    // Flip: OpenGL swapchain images have row 0 at the bottom.
++                    gl.glBlitFramebuffer(0, 0, @intCast(eye.width), @intCast(eye.height), x0, @intCast(h), x0 + @as(i32, @intCast(w)), 0, 0x4000, 0x2601);
++                }
++                gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, 0, 0);
++                gl.glBindFramebuffer(0x8CA9, 0);
++            }
++            _ = check(x.xrReleaseSwapchainImage(g_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO }), "xrReleaseSwapchainImage");
++            const height_m = g_screen_width * @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(w));
++            for (eyes, 0..) |_, i| {
++                quads[i] = .{
++                    .space = g_space,
++                    .eyeVisibility = if (eyes.len == 1) EYE_VISIBILITY_BOTH else if (i == 0) EYE_VISIBILITY_LEFT else EYE_VISIBILITY_RIGHT,
++                    .subImage = .{ .swapchain = g_swapchain, .imageRect = .{ .x = @intCast(i * w), .y = 0, .width = @intCast(w), .height = @intCast(h) } },
++                    .pose = .{ .position = .{ .z = -g_screen_distance } },
++                    .size = .{ g_screen_width, height_m },
++                };
++                layers[i] = &quads[i];
++            }
++            n = @intCast(eyes.len);
++        }
++    }
++    const end: FrameEndInfo = .{ .displayTime = fs.predictedDisplayTime, .layerCount = n, .layers = if (n != 0) &layers else null };
++    if (check(x.xrEndFrame(g_session, &end), "xrEndFrame")) {
++        g_frames += 1;
++        if (g_frames == 1) std.debug.print("[WINS:XR] first frame submitted\n", .{});
++    }
++}
++
++/// Close the session before the GL context goes away.
++pub fn shutdown() void {
++    if (g_state == .idle or g_state == .running) {
++        if (g_state == .running) _ = x.xrRequestExitSession(g_session);
++        teardown();
++    }
++    g_state = .off;
++}

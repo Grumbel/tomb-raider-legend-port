@@ -17,6 +17,7 @@ nix run . -- "/path/to/Tomb Raider - Legend"
 nix run . -- --fullscreen --resolution 1920x1080
 nix run .#with-menu-hook                  # with the TRLAU menu hook (F8)
 WINS_STEREO=cross nix run                 # side-by-side stereo 3D
+nix run . -- --vr                         # virtual screen in an OpenXR headset
 ```
 
 Saves go to `~/.local/state/tomb-raider-legend` and options to

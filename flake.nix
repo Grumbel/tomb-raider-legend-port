@@ -66,6 +66,7 @@
           git apply ${./native/wins-autokeys.patch}
           git apply ${./native/wins-d3d9-buffer-objects.patch}
           git apply ${./native/wins-d3d9-state-cache.patch}
+          git apply ${./native/wins-openxr.patch}
           runHook postPatch
         '';
 
@@ -92,6 +93,7 @@
               pkgs32.glibc
               pkgs32.libglvnd
               pkgs32.libpulseaudio
+              pkgs32.openxr-loader
               pkgs32.sdl3.lib
             ]} \
             "$out/bin/winrun32"
@@ -142,6 +144,8 @@
             --resolution WIDTHxHEIGHT    Set the internal render resolution.
                                           Default: 800x600. Width: 640-4096.
                                           Height: 480-4096.
+            --vr                         Show the game on a virtual screen in an
+                                          OpenXR headset (SteamVR's 32-bit runtime).
             --menu-hook PATH             Load an experimental WINS build of
                                           TR7-Menu-Hook.asi. Disabled by default.
                                           Press F8 to toggle menu focus.
@@ -178,6 +182,10 @@
                 ;;
               --fullscreen)
                 export WINS_FULLSCREEN=1
+                shift
+                ;;
+              --vr)
+                export WINS_XR=1
                 shift
                 ;;
               --resolution)
@@ -268,6 +276,20 @@
           export mesa_glthread="''${mesa_glthread-false}"
           export LD_LIBRARY_PATH="/run/opengl-driver-32/lib:${pkgs32.mesa}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-/run/opengl-driver-32/lib/dri:${pkgs32.mesa}/lib/dri}"
+          # winrun32 is a 32-bit process and needs a 32-bit OpenXR runtime.
+          # The loader looks for active_runtime.i686.json first; without it,
+          # use the 32-bit manifest SteamVR keeps beside its 64-bit one.
+          if [[ -n "''${WINS_XR:-}" && "$WINS_XR" != 0 && -z "''${XR_RUNTIME_JSON:-}" ]]; then
+            xr_dir="''${XDG_CONFIG_HOME:-$HOME/.config}/openxr/1"
+            if [[ ! -e "$xr_dir/active_runtime.i686.json" && -e "$xr_dir/active_runtime.json" ]]; then
+              runtime=$(realpath -e -- "$xr_dir/active_runtime.json")
+              if [[ -r "''${runtime%/*}/steamxr_linux32.json" ]]; then
+                export XR_RUNTIME_JSON="''${runtime%/*}/steamxr_linux32.json"
+              else
+                echo "No 32-bit OpenXR runtime found: set XR_RUNTIME_JSON or create $xr_dir/active_runtime.i686.json." >&2
+              fi
+            fi
+          fi
           ${winrun32}/bin/winrun32 --run --ignore-missing-imports "$stage/trl.exe"
         '';
       };

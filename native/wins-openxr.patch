@@ -41,7 +41,7 @@ index a970858..a008cfb 100644
      if (prof_enabled) {
          profLap(&mark, .present);
 diff --git a/native/wins_gl.zig b/native/wins_gl.zig
-index 253c6b4..d090fd6 100644
+index 253c6b4..e98e949 100644
 --- a/native/wins_gl.zig
 +++ b/native/wins_gl.zig
 @@ -6,6 +6,7 @@ const std = @import("std");
@@ -70,12 +70,29 @@ index 253c6b4..d090fd6 100644
      if (g_context != null) _ = sdl.SDL_GL_DestroyContext(g_context);
      if (g_window != null) sdl.SDL_DestroyWindow(g_window);
      sdl.SDL_Quit();
+@@ -395,7 +400,15 @@ pub fn start(w: u32, h: u32, title: []const u8) bool {
+ }
+ 
+ pub fn swap() void {
+-    _ = sdl.SDL_GL_SwapWindow(g_window);
++    if (xr.windowSwapWanted()) {
++        var a: linux.timespec = undefined;
++        var b: linux.timespec = undefined;
++        _ = linux.clock_gettime(.MONOTONIC, &a);
++        _ = sdl.SDL_GL_SwapWindow(g_window);
++        _ = linux.clock_gettime(.MONOTONIC, &b);
++        const ns = (b.sec - a.sec) * 1_000_000_000 + (b.nsec - a.nsec);
++        xr.noteSwap(@intCast(@max(ns, 0)));
++    }
+     pumpInput();
+ }
+ 
 diff --git a/native/wins_xr.zig b/native/wins_xr.zig
 new file mode 100644
-index 0000000..dbb74fd
+index 0000000..501c420
 --- /dev/null
 +++ b/native/wins_xr.zig
-@@ -0,0 +1,788 @@
+@@ -0,0 +1,814 @@
 +// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 +//! WINS_XR: show the presented image in an OpenXR headset, as a quad layer
 +//! (a virtual screen) in front of the viewer. Under WINS_STEREO each eye's
@@ -407,6 +424,22 @@ index 0000000..dbb74fd
 +var g_bg_swapchain: Handle = 0;
 +/// WINS_XR_BACKGROUND=0 leaves the projection layer out.
 +var g_background: bool = true;
++/// WINS_XR_MIRROR=1 keeps showing the game in the desktop window while the
++/// headset shows it. Off by default: under XWayland a swap of a window that
++/// nobody looks at can block for a second (its fallback timer for page
++/// flips), and the game waits for every swap.
++var g_mirror: bool = false;
++
++/// Whether the window should be swapped this frame.
++pub fn windowSwapWanted() bool {
++    return g_state != .running or g_mirror;
++}
++
++/// Time the window swap took, for the stats.
++pub fn noteSwap(ns: u64) void {
++    g_stats.swap += ns;
++    g_stats.swap_max = @max(g_stats.swap_max, ns);
++}
 +/// Size and distance of the virtual screen, in meters.
 +var g_screen_width: f32 = 3.0;
 +var g_screen_distance: f32 = 2.5;
@@ -427,6 +460,8 @@ index 0000000..dbb74fd
 +    end: u64 = 0,
 +    total: u64 = 0,
 +    total_max: u64 = 0,
++    swap: u64 = 0,
++    swap_max: u64 = 0,
 +    w: u32 = 0,
 +    h: u32 = 0,
 +};
@@ -439,10 +474,10 @@ index 0000000..dbb74fd
 +    const quiet = if (getenv("WINS_XR_STATS")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
 +    if (s.frames != 0 and !quiet) {
 +        const n: u64 = s.frames;
-+        std.debug.print("[WINS:XR] {d} frames/s, {d}x{d}; ms per frame: wait {d:.1}, locate {d:.1}, copy {d:.1}, end {d:.1}, all {d:.1} (max {d:.1}); max gap between presents {d:.1}; not rendered {d}, no background {d}, swapchains made {d}\n", .{
++        std.debug.print("[WINS:XR] {d} frames/s, {d}x{d}; ms per frame: wait {d:.1}, locate {d:.1}, copy {d:.1}, end {d:.1}, all {d:.1} (max {d:.1}); window swap {d:.1} (max {d:.1}); max gap between presents {d:.1}; not rendered {d}, no background {d}, swapchains made {d}\n", .{
 +            s.frames,                                             s.w,                                           s.h,
 +            ms(s.wait / n),                                       ms(s.locate / n),                              ms(s.acquire / n),                             ms(s.end / n),
-+            ms(s.total / n),                                      ms(s.total_max),                               ms(s.between_max),
++            ms(s.total / n),                                      ms(s.total_max),                               ms(s.swap / n), ms(s.swap_max), ms(s.between_max),
 +            s.no_render,                                          s.no_proj,                                     s.recreated,
 +        });
 +    }
@@ -625,6 +660,7 @@ index 0000000..dbb74fd
 +    g_screen_width = envFloat("WINS_XR_SCREEN_WIDTH", g_screen_width);
 +    g_screen_distance = envFloat("WINS_XR_SCREEN_DISTANCE", g_screen_distance);
 +    if (getenv("WINS_XR_BACKGROUND")) |v| g_background = !std.mem.eql(u8, std.mem.span(v), "0");
++    if (getenv("WINS_XR_MIRROR")) |v| g_mirror = v[0] != 0 and !std.mem.eql(u8, std.mem.span(v), "0");
 +    std.debug.print("[WINS:XR] session created (OpenGL {d}.{d} to {d}.{d}, format 0x{x}); screen {d} m wide at {d} m\n", .{
 +        req.minApiVersionSupported >> 48,        (req.minApiVersionSupported >> 32) & 0xffff,
 +        req.maxApiVersionSupported >> 48,        (req.maxApiVersionSupported >> 32) & 0xffff,
@@ -828,6 +864,13 @@ index 0000000..dbb74fd
 +                    // Flip: OpenGL swapchain images have row 0 at the bottom.
 +                    gl.glBlitFramebuffer(0, 0, @intCast(eye.width), @intCast(eye.height), x0, @intCast(h), x0 + @as(i32, @intCast(w)), 0, 0x4000, 0x2601);
 +                }
++                // The game leaves alpha undefined (its back buffer is X8R8G8B8),
++                // and the menu leaves it at 0. SteamVR blends quads by alpha
++                // outside its dashboard, which made the menu invisible.
++                gl.glColorMask(0, 0, 0, 1);
++                gl.glClearColor(0, 0, 0, 1);
++                gl.glClear(0x4000); // GL_COLOR_BUFFER_BIT
++                gl.glColorMask(1, 1, 1, 1);
 +                gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, 0, 0);
 +                gl.glBindFramebuffer(0x8CA9, 0);
 +            }

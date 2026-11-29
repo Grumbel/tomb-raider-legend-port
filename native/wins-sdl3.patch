@@ -461,7 +461,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
          const posted = g_posted.load(.acquire);
          if (posted == served and idle_spins < SPIN_RENDER) {
              // Inside a frame the next draw arrives within microseconds; a
-@@ -497,43 +368,31 @@
+@@ -497,43 +368,58 @@
      }
  }
  
@@ -507,6 +507,29 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
  }
  
 -/// Render thread only: resize the host window and tracked bounds.
++/// Window managers place a new window by its first size and keep its
++/// top-left corner on resize; keep the center instead, inside the monitor.
++fn centeredPosition(new_w: c_int, new_h: c_int) ?[2]c_int {
++    _ = sdl.SDL_SyncWindow(g_window);
++    var x: c_int = 0;
++    var y: c_int = 0;
++    var old_w: c_int = 0;
++    var old_h: c_int = 0;
++    if (!sdl.SDL_GetWindowPosition(g_window, &x, &y) or !sdl.SDL_GetWindowSize(g_window, &old_w, &old_h)) return null;
++    var pos: [2]c_int = .{ x + @divTrunc(old_w - new_w, 2), y + @divTrunc(old_h - new_h, 2) };
++    var area: sdl.SDL_Rect = undefined;
++    if (!sdl.SDL_GetDisplayUsableBounds(sdl.SDL_GetDisplayForWindow(g_window), &area)) return pos;
++    var top: c_int = 0;
++    var left: c_int = 0;
++    var bottom: c_int = 0;
++    var right: c_int = 0;
++    _ = sdl.SDL_GetWindowBordersSize(g_window, &top, &left, &bottom, &right);
++    const lo = [2]c_int{ area.x + left, area.y + top };
++    const hi = [2]c_int{ area.x + area.w - right - new_w, area.y + area.h - bottom - new_h };
++    for (&pos, lo, hi) |*p, l, u| p.* = @max(l, @min(p.*, u));
++    return pos;
++}
++
  pub fn resize(w: u32, h: u32) void {
 -    if (fullscreen) return; // The window manager controls the drawable size.
 -    const rw = @max(w, 1);
@@ -518,13 +541,17 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
 -        _ = xlib.XResizeWindow(g_display, g_window, rw, rh);
 -        _ = xlib.XFlush(g_display);
 +    if (fullscreen or (requested_size[0] == w and requested_size[1] == h)) return;
-+    if (sdl.SDL_SetWindowSize(g_window, @intCast(@max(w, 1)), @intCast(@max(h, 1)))) {
++    const new_w: c_int = @intCast(@max(w, 1));
++    const new_h: c_int = @intCast(@max(h, 1));
++    const pos = centeredPosition(new_w, new_h);
++    if (sdl.SDL_SetWindowSize(g_window, new_w, new_h)) {
++        if (pos) |p| _ = sdl.SDL_SetWindowPosition(g_window, p[0], p[1]);
 +        requested_size = .{ w, h };
 +        refreshDrawableSize();
      }
  }
  
-@@ -580,17 +439,14 @@
+@@ -580,17 +466,14 @@
  }
  
  fn menuPointerJob(raw: ?*anyopaque) void {
@@ -550,7 +577,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
  }
  
  pub fn getMenuPointer() ?[2]i32 {
-@@ -600,7 +456,7 @@
+@@ -600,7 +483,7 @@
      return point;
  }
  
@@ -559,7 +586,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
      const five_four = presentationRect(800, 600, 1280, 1024, true);
      try std.testing.expectEqual([2]i32{ 0, 0 }, five_four.project(0, 32));
      try std.testing.expectEqual([2]i32{ 400, 300 }, five_four.project(640, 512));
-@@ -623,24 +479,16 @@
+@@ -623,24 +506,16 @@
  
  fn pointerJob(raw: ?*anyopaque) void {
      const job: *PointerJob = @ptrCast(@alignCast(raw.?));
@@ -592,7 +619,7 @@ diff --git a/native/wins_gl.zig b/native/wins_gl.zig
      }
      job.ok = true;
  }
-@@ -669,137 +517,203 @@
+@@ -669,137 +544,203 @@
      return menu_pointer.load(.acquire);
  }
  

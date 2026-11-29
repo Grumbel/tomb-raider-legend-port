@@ -105,7 +105,7 @@ for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com
   additional-swapchain monitor-startup pointer-startup tr7-resource-code \
   mixed-vertex-texturing swapchain-profile render-profile render-affinity \
   legend-resolution thread-start-abi fullscreen legend-persistence \
-  registry-fast-write tr7-menu-hook tr7-menu-imports
+  registry-fast-write tr7-menu-hook tr7-menu-imports tr7-menu-crt
 do
   git apply "$legend_repo/native/wins-$patch.patch"
 done

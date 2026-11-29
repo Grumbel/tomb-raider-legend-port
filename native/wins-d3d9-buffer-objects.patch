@@ -1,0 +1,295 @@
+diff --git a/native/winrun32.zig b/native/winrun32.zig
+index 65aa35e..0c824fe 100644
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -7492,6 +7492,7 @@ fn runGuest(init: std.process.Init) !void {
+     // Host GPU rendering for Direct3D 9 devices (WINS_D3D9_HOST=0: headless).
+     d3d9.host_enabled = if (getenv("WINS_D3D9_HOST")) |v| v[0] != '0' else true;
+     if (getenv("WINS_D3D9_PROF")) |v| d3d9.hostgl_prof(v[0] != '0');
++    if (getenv("WINS_D3D9_CLIENT_ARRAYS")) |v| d3d9.hostgl_client_arrays(v[0] != '0');
+     if (getenv("WINS_STEREO")) |v| d3d9.hostgl_stereo(
+         std.mem.sliceTo(v, 0),
+         if (getenv("WINS_STEREO_SEPARATION")) |s| std.mem.sliceTo(s, 0) else null,
+diff --git a/native/wins_d3d9.zig b/native/wins_d3d9.zig
+index 654b73c..777a713 100644
+--- a/native/wins_d3d9.zig
++++ b/native/wins_d3d9.zig
+@@ -45,6 +45,8 @@ pub const D3DUSAGE_RENDERTARGET: u32 = 0x00000001;
+ pub const D3DUSAGE_DEPTHSTENCIL: u32 = 0x00000002;
+ pub const D3DUSAGE_WRITEONLY: u32 = 0x00000008;
+ pub const D3DUSAGE_DYNAMIC: u32 = 0x00000200;
++pub const D3DLOCK_READONLY: u32 = 0x00000010;
++pub const D3DLOCK_DISCARD: u32 = 0x00002000;
+ pub const D3DRTYPE_SURFACE: u32 = 1;
+ pub const D3DRTYPE_VOLUME: u32 = 2;
+ pub const D3DRTYPE_TEXTURE: u32 = 3;
+@@ -914,6 +916,27 @@ pub const WinsVertexBuffer9 = struct {
+     data: []u8,
+     allocator: std.mem.Allocator,
+     owner_device: ?*WinsD3DDevice9 = null,
++    /// The OpenGL buffer object mirroring `data`, made on the first draw.
++    gl_name: u32 = 0,
++    /// Bytes written through Lock since the last upload: [dirty_lo, dirty_hi).
++    dirty_lo: u32 = 0,
++    dirty_hi: u32 = 0,
++    /// The last Lock asked for D3DLOCK_DISCARD: the old contents may be dropped.
++    dirty_discard: bool = false,
++
++    /// Record a Lock of `size` bytes at `offset` (0 means to the end).
++    pub fn markLocked(self: *@This(), offset: u32, size: u32, flags: u32) void {
++        if (flags & D3DLOCK_READONLY != 0) return;
++        const end: u32 = if (size == 0) self.length else @min(self.length, offset +| size);
++        if (self.dirty_hi <= self.dirty_lo) {
++            self.dirty_lo = offset;
++            self.dirty_hi = end;
++            self.dirty_discard = flags & D3DLOCK_DISCARD != 0;
++        } else {
++            self.dirty_lo = @min(self.dirty_lo, offset);
++            self.dirty_hi = @max(self.dirty_hi, end);
++        }
++    }
+ 
+     pub fn create(allocator: std.mem.Allocator, length: u32, usage: u32, fvf: u32, pool: u32) !*WinsVertexBuffer9 {
+         const vb = try allocator.create(WinsVertexBuffer9);
+@@ -948,6 +971,8 @@ fn vb_Release(this: *anyopaque) callconv(W) u32 {
+     if (self.ref_count > 0) self.ref_count -= 1;
+     if (self.ref_count == 0) {
+         if (self.owner_device) |dev| dev.untrackDefault(this);
++        hostgl.bufferGone(self.gl_name);
++        self.gl_name = 0;
+     }
+     return self.ref_count;
+ }
+@@ -956,10 +981,9 @@ fn vb_Stub(this: *anyopaque) callconv(W) HRESULT {
+     return D3D_OK;
+ }
+ fn vb_Lock(this: *anyopaque, offset: u32, size: u32, ppbData: ?*?*anyopaque, flags: u32) callconv(W) HRESULT {
+-    _ = flags;
+     const self: *WinsVertexBuffer9 = @ptrCast(@alignCast(this));
+     if (ppbData == null or offset >= self.length) return E_FAIL;
+-    _ = size;
++    self.markLocked(offset, size, flags);
+     ppbData.?.* = @ptrCast(self.data.ptr + offset);
+     return D3D_OK;
+ }
+@@ -1008,6 +1032,27 @@ pub const WinsIndexBuffer9 = struct {
+     data: []u8,
+     allocator: std.mem.Allocator,
+     owner_device: ?*WinsD3DDevice9 = null,
++    /// The OpenGL buffer object mirroring `data`, made on the first draw.
++    gl_name: u32 = 0,
++    /// Bytes written through Lock since the last upload: [dirty_lo, dirty_hi).
++    dirty_lo: u32 = 0,
++    dirty_hi: u32 = 0,
++    /// The last Lock asked for D3DLOCK_DISCARD: the old contents may be dropped.
++    dirty_discard: bool = false,
++
++    /// Record a Lock of `size` bytes at `offset` (0 means to the end).
++    pub fn markLocked(self: *@This(), offset: u32, size: u32, flags: u32) void {
++        if (flags & D3DLOCK_READONLY != 0) return;
++        const end: u32 = if (size == 0) self.length else @min(self.length, offset +| size);
++        if (self.dirty_hi <= self.dirty_lo) {
++            self.dirty_lo = offset;
++            self.dirty_hi = end;
++            self.dirty_discard = flags & D3DLOCK_DISCARD != 0;
++        } else {
++            self.dirty_lo = @min(self.dirty_lo, offset);
++            self.dirty_hi = @max(self.dirty_hi, end);
++        }
++    }
+ 
+     pub fn create(allocator: std.mem.Allocator, length: u32, usage: u32, format: u32, pool: u32) !*WinsIndexBuffer9 {
+         const ib = try allocator.create(WinsIndexBuffer9);
+@@ -1042,14 +1087,15 @@ fn ib_Release(this: *anyopaque) callconv(W) u32 {
+     if (self.ref_count > 0) self.ref_count -= 1;
+     if (self.ref_count == 0) {
+         if (self.owner_device) |dev| dev.untrackDefault(this);
++        hostgl.bufferGone(self.gl_name);
++        self.gl_name = 0;
+     }
+     return self.ref_count;
+ }
+ fn ib_Lock(this: *anyopaque, offset: u32, size: u32, ppbData: ?*?*anyopaque, flags: u32) callconv(W) HRESULT {
+-    _ = flags;
+     const self: *WinsIndexBuffer9 = @ptrCast(@alignCast(this));
+     if (ppbData == null or offset >= self.length) return E_FAIL;
+-    _ = size;
++    self.markLocked(offset, size, flags);
+     ppbData.?.* = @ptrCast(self.data.ptr + offset);
+     return D3D_OK;
+ }
+@@ -7049,6 +7095,12 @@ pub fn hostgl_prof(on: bool) void {
+     hostgl.prof_enabled = on;
+ }
+ 
++/// WINS_D3D9_CLIENT_ARRAYS=1 (set by the loader): draw from guest memory
++/// instead of GL buffer objects, to compare or to rule them out.
++pub fn hostgl_client_arrays(on: bool) void {
++    hostgl.client_arrays = on;
++}
++
+ /// WINS_STEREO=parallel|cross, WINS_STEREO_SEPARATION and
+ /// WINS_STEREO_CONVERGENCE (set by the loader).
+ pub fn hostgl_stereo(mode: []const u8, separation: ?[]const u8, convergence: ?[]const u8) void {
+diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
+index be70aea..84cdc2a 100644
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -1168,9 +1168,48 @@ fn vertexCount(prim: u32, n: u32) ?struct { mode: host.GLenum, count: u64 } {
+     };
+ }
+ 
+-const Source = struct { ptr: [*]const u8, len: usize, stride: u64, offset: u64 };
++/// `buffer` is the GL buffer object holding the data, or 0 for client memory at `ptr`.
++const Source = struct { ptr: [*]const u8, len: usize, stride: u64, offset: u64, buffer: host.GLuint = 0 };
+ 
+-fn streamSource(job: *const DrawJob, stream: u16, last_vertex: u64) ?Source {
++const GL_ARRAY_BUFFER: host.GLenum = 0x8892;
++const GL_ELEMENT_ARRAY_BUFFER: host.GLenum = 0x8893;
++
++/// WINS_D3D9_CLIENT_ARRAYS=1: draw from guest memory as before buffer objects.
++pub var client_arrays: bool = false;
++
++/// Bind the GL mirror of a vertex or index buffer to `target`, creating it or
++/// uploading the bytes written since the last draw that this draw reads,
++/// [`lo`, `hi`). Returns its name.
++fn syncBuffer(target: host.GLenum, buf: anytype, lo: u64, hi: u64) host.GLuint {
++    const gl = &host.gl;
++    const len: isize = @intCast(buf.data.len);
++    const usage: host.GLenum = if (buf.usage & d3d.D3DUSAGE_DYNAMIC != 0) 0x88E8 else 0x88E4; // DYNAMIC_DRAW, STATIC_DRAW
++    if (buf.gl_name == 0) {
++        gl.glGenBuffers(1, &buf.gl_name);
++        gl.glBindBuffer(target, buf.gl_name);
++        gl.glBufferData(target, len, buf.data.ptr, usage);
++        buf.dirty_lo = 0;
++        buf.dirty_hi = 0;
++        buf.dirty_discard = false;
++        return buf.gl_name;
++    }
++    gl.glBindBuffer(target, buf.gl_name);
++    if (buf.dirty_hi <= buf.dirty_lo) return buf.gl_name;
++    // DISCARD: give the driver fresh storage instead of waiting on the old.
++    if (buf.dirty_discard) {
++        gl.glBufferData(target, len, null, usage);
++        buf.dirty_discard = false;
++    }
++    // A Lock often covers far more than the game writes before drawing, so
++    // upload only what this draw reads and keep the rest dirty.
++    const up_lo: u32 = @intCast(@max(buf.dirty_lo, @min(lo, buf.dirty_hi)));
++    const up_hi: u32 = @intCast(@min(buf.dirty_hi, @max(hi, up_lo)));
++    if (up_hi > up_lo) gl.glBufferSubData(target, @intCast(up_lo), @intCast(up_hi - up_lo), buf.data.ptr + up_lo);
++    if (up_lo == buf.dirty_lo) buf.dirty_lo = up_hi else if (up_hi == buf.dirty_hi) buf.dirty_hi = up_lo;
++    return buf.gl_name;
++}
++
++fn streamSource(job: *const DrawJob, stream: u16, first_vertex: u64, last_vertex: u64) ?Source {
+     const dev = job.dev;
+     if (job.up_vb) |p| {
+         if (stream != 0) return null;
+@@ -1179,7 +1218,23 @@ fn streamSource(job: *const DrawJob, stream: u16, last_vertex: u64) ?Source {
+     }
+     if (stream >= 16) return null;
+     const vb = dev.streams[stream] orelse return null;
+-    return .{ .ptr = vb.data.ptr, .len = vb.data.len, .stride = dev.stream_strides[stream], .offset = dev.stream_offsets[stream] };
++    const stride: u64 = dev.stream_strides[stream];
++    const offset: u64 = dev.stream_offsets[stream];
++    const buffer = if (client_arrays) 0 else syncBuffer(GL_ARRAY_BUFFER, vb, offset + first_vertex * stride, offset + (last_vertex + 1) * stride);
++    return .{ .ptr = vb.data.ptr, .len = vb.data.len, .stride = stride, .offset = offset, .buffer = buffer };
++}
++
++const DeleteBufferJob = struct { name: host.GLuint };
++fn deleteBufferJob(raw: ?*anyopaque) void {
++    const job: *DeleteBufferJob = @ptrCast(@alignCast(raw.?));
++    host.gl.glDeleteBuffers(1, &job.name);
++}
++
++/// The guest released a vertex or index buffer that was drawn from.
++pub fn bufferGone(name: u32) void {
++    if (!active or name == 0) return;
++    var job: DeleteBufferJob = .{ .name = name };
++    host.run(&deleteBufferJob, &job);
+ }
+ 
+ // ---- frame-time instrument ---------------------------------------------------
+@@ -1301,8 +1356,6 @@ fn drawJob(raw: ?*anyopaque) void {
+     if (prog.loc_clip_mask >= 0) gl.glUniform1i(prog.loc_clip_mask, @intCast(clip_mask));
+ 
+     profLap(&mark, .uniforms);
+-    gl.glBindBuffer(0x8892, 0); // ARRAY_BUFFER: client memory
+-    gl.glBindBuffer(0x8893, 0); // ELEMENT_ARRAY_BUFFER
+     const first_u: u64 = @intCast(first);
+     var wanted: u16 = 0;
+     for (prog.inputs) |in| {
+@@ -1311,7 +1364,7 @@ fn drawJob(raw: ?*anyopaque) void {
+         for (elements) |e| {
+             if (e.Stream == 0xFF) break;
+             if (e.Usage != in.usage or e.UsageIndex != in.index) continue;
+-            const src = streamSource(job, e.Stream, first_u + span - 1) orelse break;
++            const src = streamSource(job, e.Stream, first_u, first_u + span - 1) orelse break;
+             const af = attribFormat(e.Type) orelse {
+                 warnOnce(6, "a vertex element type (UDEC3/DEC3N) has no OpenGL path yet; attribute left at its default");
+                 break;
+@@ -1325,7 +1378,13 @@ fn drawJob(raw: ?*anyopaque) void {
+             }
+             // With client arrays index i reads base + i*stride: fold the base vertex in.
+             const origin: u64 = if (job.indexed) @as(u64, @intCast(job.base_vertex)) * src.stride else 0;
+-            gl.glVertexAttribPointer(in.reg, af.size, af.ty, af.normalized, @intCast(src.stride), src.ptr + @as(usize, @intCast(base + origin)));
++            if (src.buffer == 0) {
++                gl.glBindBuffer(GL_ARRAY_BUFFER, 0);
++                gl.glVertexAttribPointer(in.reg, af.size, af.ty, af.normalized, @intCast(src.stride), src.ptr + @as(usize, @intCast(base + origin)));
++            } else {
++                gl.glBindBuffer(GL_ARRAY_BUFFER, src.buffer);
++                gl.glVertexAttribPointer(in.reg, af.size, af.ty, af.normalized, @intCast(src.stride), @ptrFromInt(@as(usize, @intCast(base + origin))));
++            }
+             wanted |= @as(u16, 1) << @intCast(in.reg);
+             found = true;
+             break;
+@@ -1405,6 +1464,7 @@ fn drawJob(raw: ?*anyopaque) void {
+         var ptr: [*]const u8 = undefined;
+         var len: u64 = 0;
+         var fmt: u32 = 0;
++        var ib_buffer: host.GLuint = 0;
+         if (job.up_ib) |p| {
+             ptr = p;
+             fmt = job.up_ib_format;
+@@ -1418,8 +1478,16 @@ fn drawJob(raw: ?*anyopaque) void {
+         const width: u64 = if (fmt == d3d.D3DFMT_INDEX32) 4 else 2;
+         const begin = @as(u64, job.start_index) * width;
+         if (begin + shape.count * width > len) return warnOnce(9, "a draw reads past the end of its index buffer; skipped");
++        if (job.up_ib == null and !client_arrays) ib_buffer = syncBuffer(GL_ELEMENT_ARRAY_BUFFER, dev.indices.?, begin, begin + shape.count * width);
+         const indices = ptr + @as(usize, @intCast(begin));
+         const count: usize = @intCast(shape.count);
++        const index_type: host.GLenum = if (width == 4) 0x1405 else 0x1403;
++        if (ib_buffer != 0) {
++            // Out-of-range indices read inside GL buffer objects, so no scan is needed.
++            gl.glDrawElements(shape.mode, @intCast(count), index_type, @ptrFromInt(@as(usize, @intCast(begin))));
++            return;
++        }
++        gl.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+         // The D3D bounds can include vertices this draw never references.
+         const bounds = if (width == 4)
+             indexBounds(u32, @ptrCast(indices), count)
+@@ -1427,7 +1495,7 @@ fn drawJob(raw: ?*anyopaque) void {
+             indexBounds(u16, @ptrCast(indices), count);
+         if (bounds[0] < job.min_index or @as(u64, bounds[1]) >= @as(u64, job.min_index) + span)
+             return warnOnce(11, "a draw uses indices outside its vertex range; skipped");
+-        gl.glDrawRangeElements(shape.mode, bounds[0], bounds[1], @intCast(count), if (width == 4) 0x1405 else 0x1403, indices);
++        gl.glDrawRangeElements(shape.mode, bounds[0], bounds[1], @intCast(count), index_type, indices);
+     } else {
+         gl.glDrawArrays(shape.mode, @intCast(first), @intCast(shape.count));
+     }
+diff --git a/native/wins_gl.zig b/native/wins_gl.zig
+index 6324ca1..a01acb3 100644
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -128,6 +128,10 @@ pub const Gl = struct {
+     glUniformMatrix4fv: *const fn (GLint, GLsizei, u8, *const [16]f32) callconv(.c) void,
+ 
+     glBindBuffer: *const fn (GLenum, GLuint) callconv(.c) void,
++    glGenBuffers: *const fn (GLsizei, *GLuint) callconv(.c) void,
++    glDeleteBuffers: *const fn (GLsizei, *const GLuint) callconv(.c) void,
++    glBufferData: *const fn (GLenum, isize, ?*const anyopaque, GLenum) callconv(.c) void,
++    glBufferSubData: *const fn (GLenum, isize, isize, ?*const anyopaque) callconv(.c) void,
+     glEnableVertexAttribArray: *const fn (GLuint) callconv(.c) void,
+     glDisableVertexAttribArray: *const fn (GLuint) callconv(.c) void,
+     glVertexAttribPointer: *const fn (GLuint, GLint, GLenum, u8, GLsizei, ?*const anyopaque) callconv(.c) void,

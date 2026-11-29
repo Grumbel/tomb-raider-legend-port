@@ -38,6 +38,7 @@ menus. Check the captures.
 | --- | --- | --- | --- | --- |
 | Intro | RX 6700, offscreen | 12 | ~5,000 | 0.06 ms per draw job |
 | Bolivia, by the waterfall | RX 6700, offscreen | ~1,595 | 26 | 38 ms frame: 17 ms draw jobs (12 ms in GL draw calls), 14 ms draw handoff |
+| Bolivia, buffer objects | RX 6700, offscreen | ~1,600 | 69 | Quiet machine. 14 ms frame: 8 ms draw jobs (1.5 ms in GL draw calls, 2.3 ms attributes and uploads), 1.9 ms draw handoff |
 | Menu, before the affinity fix | RX 6700 | 2,457 | 2.8 | 0.26 ms presenting; most time unattributed |
 | Menu, after the affinity fix | llvmpipe | ~2,460 | 6 | 8 ms handoff, 99 ms copies |
 
@@ -45,16 +46,25 @@ The affinity fix stopped the render thread from sharing CPU 0 with
 the guest. Before it, both threads spun on one core for each of the
 ~2,500 synchronous draws.
 
-In the Bolivia sample the GL draw calls alone take 7.5 µs each, which
-is far above what radeonsi needs for a draw. That points to driver
-stalls inside the draw, such as client-side vertex arrays or buffer
-uploads that wait for the GPU. The guest spends 14 ms waiting for draw
-jobs, so the game cannot overlap its own work with rendering. Start
-there.
+In the first Bolivia sample the GL draw calls alone took 7.5 µs each.
+Every draw passed its vertices and indices as client-side arrays, so
+the driver copied them on every call. `native/wins-d3d9-buffer-objects.patch`
+mirrors each vertex and index buffer in a GL buffer object. `Lock`
+records the written byte range, and a draw uploads only the dirty
+bytes it reads. Many locks cover the whole buffer while the game writes
+a few vertices, so uploading the whole range made the intro 20 times
+slower. A `D3DLOCK_DISCARD` lock orphans the GL buffer.
+`Draw*PrimitiveUP` still draws from client memory.
+
+The draw handoff varies with machine load. On a busy desktop (load
+average 9) the same scene ran at 25 FPS with buffer objects, with 20 ms
+of handoff, and at 13 FPS with client arrays (`WINS_D3D9_CLIENT_ARRAYS=1`).
+Compare variants back to back in the same conditions.
 
 ## Likely costs, in order
 
-1. **One synchronous round trip per draw.** `wins_gl.run` hands each
+1. **Client-side vertex arrays.** Done, see above.
+2. **One synchronous round trip per draw.** `wins_gl.run` hands each
    job to the render thread and waits for it. At 2,500 draws a frame,
    even 5 µs per round trip costs 12 ms. Replace this with a command
    queue that the guest fills and the render thread drains. Only calls
@@ -63,19 +73,19 @@ there.
    user-pointer vertex data (`DrawPrimitiveUP`) have to be copied into
    the queue. This is also the basis for rendering both VR eyes from one
    recorded frame (see [vr.md](vr.md)).
-2. **Redundant GL state.** Each draw job sets state, uniforms and
+3. **Redundant GL state.** Each draw job sets state, uniforms and
    vertex attributes. Caching the last values on the render thread
    avoids most GL calls. Each draw uploads every constant its shaders
    use (`glUniform4fv` in `wins_d3d9_gl.zig`), even when unchanged.
    Track a per-program generation and upload only on change.
-3. **Copies.** `StretchRect` reads pixels back to the CPU only when
+4. **Copies.** `StretchRect` reads pixels back to the CPU only when
    the destination is neither a render target nor the back buffer.
    Check with a trace which surfaces take that path in the menu, since
    llvmpipe reported 99 ms of copies there.
-4. **Dynamic buffers.** `Lock` with `D3DLOCK_DISCARD` and
-   `NOOVERWRITE` should map orphaned or persistent buffers instead of
-   re-uploading whole buffers.
-5. **Audio.** Check the DirectSound buffer size and whether the mixer
+5. **Dynamic buffers.** Uploads now add about 1.4 ms a frame to the
+   attribute step. Persistent mapped buffers for `D3DUSAGE_DYNAMIC`
+   would let `Lock` hand out GPU-visible memory and skip the copy.
+6. **Audio.** Check the DirectSound buffer size and whether the mixer
    runs on the guest thread. If it does, long frames starve it.
 
 ## Keep WINS or extract

@@ -69,6 +69,11 @@ The entire draw-job time includes the draw stages listed separately.
 Draw handoff is the time the caller spent in the synchronous draw
 submission outside that job. Copies and queries have separate counters.
 
+Vertex and index buffers are drawn from OpenGL buffer objects. Each
+draw uploads only the bytes the game locked since the last upload that
+the draw reads. Set `WINS_D3D9_CLIENT_ARRAYS=1` to draw from guest
+memory instead, to compare performance or rule the buffers out.
+
 Set `WINS_STEREO=cross` or `WINS_STEREO=parallel` for side-by-side
 stereo 3D. See [vr.md](vr.md).
 

@@ -32,6 +32,7 @@
         patchPhase = ''
           runHook prePatch
           cp ${./native/pe32-dll.zig} native/tr7_pe32_dll.zig
+          cp ${./native/tr7-nt-runtime.zig} native/tr7_nt_runtime.zig
           git apply ${./native/wins-reg-open-key-w.patch} \
             ${./native/wins-overlapped-read.patch} \
             ${./native/wins-legend-default-setup.patch} \
@@ -55,7 +56,10 @@
             ${./native/wins-registry-fast-write.patch} \
             ${./native/wins-tr7-menu-hook.patch} \
             ${./native/wins-tr7-menu-imports.patch} \
-            ${./native/wins-tr7-menu-crt.patch}
+            ${./native/wins-tr7-menu-crt.patch} \
+            ${./native/wins-tr7-nt-runtime.patch} \
+            ${./native/wins-tr7-menu-pointer.patch} \
+            ${./native/wins-virtual-query.patch}
           runHook postPatch
         '';
 

@@ -27,20 +27,30 @@ void Skew::ToggleSkew() const noexcept
 #endif
 }
 
-void Skew::Process(UINT msg, WPARAM wParam) const noexcept
+void Skew::Process(UINT msg, WPARAM wParam, LPARAM lParam) const noexcept
 {
 	auto player = Game::GetPlayerInstance();
 	auto tracker = Game::GetGameTracker();
 
 	auto speed = m_speed.GetValue() * tracker->timeMult;
 
-	// TODO less hacky way? use game input system perhaps
-	if (msg == WM_KEYDOWN && wParam == (m_isAzerty ? 0x41 /* A */ : 0x51 /* Q */))
+#ifdef TR7_WINS
+	// WINS passes PC scan codes in the Win32 key messages. These two
+	// physical keys are the same on QWERTY and AZERTY keyboards.
+	const auto key = (lParam >> 16) & 0xff;
+	const bool up = key == 0x10;
+	const bool down = key == 0x2c;
+#else
+	const bool up = wParam == (m_isAzerty ? 'A' : 'Q');
+	const bool down = wParam == (m_isAzerty ? 'W' : 'Z');
+#endif
+
+	if (msg == WM_KEYDOWN && up)
 	{
 		player->position.z += speed;
 	}
 
-	if (msg == WM_KEYDOWN && wParam == (m_isAzerty ? 0x57 /* W */ : 0x5A /* Z */))
+	if (msg == WM_KEYDOWN && down)
 	{
 		player->position.z -= speed;
 	}
@@ -62,14 +72,16 @@ void Skew::OnInput(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
 	if (tracker->cheatMode)
 	{
-		Process(msg, wParam);
+		Process(msg, wParam, lParam);
 	}
 }
 
 void Skew::UpdateLayout() noexcept
 {
+#ifndef TR7_WINS
 	auto layout = GetKeyboardLayout(0);
 	auto id = LOWORD(layout);
 
 	m_isAzerty = id == 2060 || id == 1036;
+#endif
 }

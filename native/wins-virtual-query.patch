@@ -1,0 +1,252 @@
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -407,17 +407,58 @@
+ };
+ 
+ fn VirtualQuery(lpAddress: ?*const anyopaque, lpBuffer: ?*anyopaque, dwLength: usize) callconv(W) usize {
+-    if (lpBuffer == null or dwLength < @sizeOf(MEMORY_BASIC_INFORMATION)) return 0;
+-    const addr = @intFromPtr(lpAddress);
+-    const page_base = addr & ~@as(usize, 0xFFF);
++    if (lpBuffer == null or dwLength < @sizeOf(MEMORY_BASIC_INFORMATION)) {
++        g_last_error = 87;
++        return 0;
++    }
++    const page = @intFromPtr(lpAddress) & ~@as(usize, 4095);
++    const region = queryMapping(page) orelse return 0;
+     const mbi: *MEMORY_BASIC_INFORMATION = @ptrCast(@alignCast(lpBuffer.?));
+-    mbi.BaseAddress = page_base;
+-    mbi.AllocationBase = page_base;
+-    mbi.AllocationProtect = 0x40; // PAGE_EXECUTE_READWRITE
+-    mbi.RegionSize = 0x10000;     // 64 KB
+-    mbi.State = 0x1000;          // MEM_COMMIT
+-    mbi.Protect = 0x40;
+-    mbi.Type = 0x20000;          // MEM_PRIVATE
++    if (region.protect == 0) {
++        mbi.* = .{
++            .BaseAddress = page, .AllocationBase = 0, .AllocationProtect = 0,
++            .RegionSize = region.end - page, .State = 0x10000, .Protect = 1, .Type = 0,
++        }; // MEM_FREE
++        return @sizeOf(MEMORY_BASIC_INFORMATION);
++    }
++
++    _ = std.c.pthread_mutex_lock(&reservation_mutex);
++    defer _ = std.c.pthread_mutex_unlock(&reservation_mutex);
++    var base = region.base;
++    var end = region.end;
++    var allocation_protect = region.protect;
++    var kind: u32 = if (region.shared) 0x40000 else 0x20000; // MEM_MAPPED / MEM_PRIVATE
++    for (g_reservations) |r| {
++        const size = std.mem.alignForward(usize, r.size, 4096);
++        if (r.size == 0 or page < r.base or page - r.base >= size) continue;
++        base = r.base;
++        end = @min(end, r.base + size);
++        allocation_protect = r.protect;
++        break;
++    }
++    if (isGuestAddr(page)) {
++        base = g_guest_base;
++        end = @min(end, g_guest_end);
++        kind = 0x1000000; // MEM_IMAGE
++    }
++    if (tr7_menu_hook) |hook| {
++        const image_base = @intFromPtr(hook.image.bytes.ptr);
++        if (page >= image_base and page - image_base < hook.image.bytes.len) {
++            base = image_base;
++            end = @min(end, image_base + hook.image.bytes.len);
++            kind = 0x1000000;
++        }
++    }
++    const reserved = region.protect == 1;
++    mbi.* = .{
++        .BaseAddress = page,
++        .AllocationBase = base,
++        .AllocationProtect = allocation_protect,
++        .RegionSize = end - page,
++        .State = if (reserved) 0x2000 else 0x1000, // MEM_RESERVE / MEM_COMMIT
++        .Protect = if (reserved) 0 else region.protect,
++        .Type = kind,
++    };
+     return @sizeOf(MEMORY_BASIC_INFORMATION);
+ }
+ 
+@@ -575,6 +616,8 @@
+ 
+ /// Is [lo, hi) inside memory the loader made for the guest?
+ fn rangeIsGuestOwned(lo: usize, hi: usize) bool {
++    _ = std.c.pthread_mutex_lock(&reservation_mutex);
++    defer _ = std.c.pthread_mutex_unlock(&reservation_mutex);
+     for (g_reservations) |r| {
+         if (r.size != 0 and lo >= r.base and hi <= r.base + r.size) return true;
+     }
+@@ -644,6 +687,8 @@
+         }
+         const start_page = address & ~@as(usize, 4095);
+         const end_page = std.mem.alignForward(usize, end, 4096);
++        _ = std.c.pthread_mutex_lock(&reservation_mutex);
++        defer _ = std.c.pthread_mutex_unlock(&reservation_mutex);
+         for (g_reservations) |r| {
+             if (r.size != 0 and start_page >= r.base and end_page <= r.base + std.mem.alignForward(usize, r.size, 4096)) {
+                 if (linux.errno(linux.mprotect(@ptrFromInt(start_page), end_page - start_page, prot)) != .SUCCESS) {
+@@ -697,7 +742,7 @@
+         return null;
+     }
+     g_alloc_prot = flProtect;
+-    trackReservation(ptr, dwSize);
++    trackReservation(ptr, dwSize, flProtect);
+     return @ptrFromInt(ptr);
+ }
+ 
+@@ -705,17 +750,16 @@
+ /// allocated. Without this, VirtualFree munmapped the length the guest happened
+ /// to pass, and a sub-range or a stale size unmapped whatever sat next to it --
+ /// including memory the real Steam client and glibc were using.
+-const Reservation = struct { base: usize, size: usize };
+-var g_reservations: [512]Reservation = [_]Reservation{.{ .base = 0, .size = 0 }} ** 512;
+-
+-fn trackReservation(base: usize, size: usize) void {
++const Reservation = struct { base: usize = 0, size: usize = 0, protect: u32 = 0 };
++var reservation_mutex: std.c.pthread_mutex_t = .{};
++var g_reservations: [512]Reservation = @splat(.{});
++
++fn trackReservation(base: usize, size: usize, protect: u32) void {
++    _ = std.c.pthread_mutex_lock(&reservation_mutex);
++    defer _ = std.c.pthread_mutex_unlock(&reservation_mutex);
+     for (&g_reservations) |*r| {
+         if (r.size == 0) {
+-            r.* = .{ .base = base, .size = size };
+-            return;
+-        }
+-        if (r.base == base) {
+-            r.size = size;
++            r.* = .{ .base = base, .size = size, .protect = protect };
+             return;
+         }
+     }
+@@ -724,7 +768,7 @@
+ fn untrackReservation(base: usize) void {
+     for (&g_reservations) |*r| {
+         if (r.base == base) {
+-            r.* = .{ .base = 0, .size = 0 };
++            r.* = .{};
+             return;
+         }
+     }
+@@ -737,6 +781,8 @@
+ /// free could unmap the real Steam client's heap. The module now calls this
+ /// instead: a release that cannot prove ownership does not unmap.
+ pub fn releaseOwnedBlock(addr: usize, size: usize) bool {
++    _ = std.c.pthread_mutex_lock(&reservation_mutex);
++    defer _ = std.c.pthread_mutex_unlock(&reservation_mutex);
+     for (g_reservations) |r| {
+         if (r.size != 0 and addr >= r.base and addr < r.base + r.size) {
+             _ = linux.munmap(@as([*]u8, @ptrFromInt(r.base)), r.size);
+@@ -764,6 +810,8 @@
+             g_last_error = 87; // ERROR_INVALID_PARAMETER: exactly one of the two
+             return 0;
+         }
++        _ = std.c.pthread_mutex_lock(&reservation_mutex);
++        defer _ = std.c.pthread_mutex_unlock(&reservation_mutex);
+         var owner: ?Reservation = null;
+         for (g_reservations) |r| {
+             if (r.size != 0 and base >= r.base and base < r.base + r.size) {
+@@ -812,41 +860,68 @@
+     return 0;
+ }
+ 
+-/// The protection a page of guest memory has right now, in the constants
+-/// Windows uses. Read from /proc/self/maps, because the kernel is the only
+-/// authority on what is mapped how -- and because the guest asks for the
+-/// previous protection when it restores one. Answering that question with a
+-/// stale value silently takes execute permission away from code the guest is
+-/// about to run, and the failure looks like a mystery jump into a page that
+-/// is mapped but not executable.
+-fn currentProtection(addr: usize) u32 {
++const MemoryRegion = struct {
++    base: usize = 0,
++    end: usize,
++    protect: u32 = 0,
++    shared: bool = false,
++};
++
++fn parseMapping(line: []const u8) ?MemoryRegion {
++    const dash = std.mem.indexOfScalar(u8, line, '-') orelse return null;
++    const base = std.fmt.parseInt(usize, line[0..dash], 16) catch return null;
++    const rest = line[dash + 1 ..];
++    const space = std.mem.indexOfScalar(u8, rest, ' ') orelse return null;
++    const end = std.fmt.parseInt(usize, rest[0..space], 16) catch return null;
++    if (rest.len < space + 5) return null;
++    const mode = rest[space + 1 ..][0..4];
++    const protect: u32 = if (mode[2] == 'x')
++        (if (mode[1] == 'w') 0x40 else if (mode[0] == 'r') 0x20 else 0x10)
++    else if (mode[1] == 'w') 4 else if (mode[0] == 'r') 2 else 1;
++    return .{ .base = base, .end = end, .protect = protect, .shared = mode[3] == 's' };
++}
++
++// A kernel VMA can end partway through a guest reservation or span multiple
++// adjacent ones. Query the actual VMA; VirtualQuery also applies guest bounds.
++fn queryMapping(address: usize) ?MemoryRegion {
+     const fd = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
+-    if (linux.errno(fd) != .SUCCESS) return 0x04;
++    if (linux.errno(fd) != .SUCCESS) return null;
+     defer _ = linux.close(@intCast(fd));
+-    var buf: [16 * 1024]u8 = undefined;
+-    const rn = linux.read(@intCast(fd), &buf, buf.len);
+-    if (linux.errno(rn) != .SUCCESS) return 0x04;
+-    var lines = std.mem.splitScalar(u8, buf[0..@intCast(rn)], '\n');
+-    while (lines.next()) |line| {
+-        const dash = std.mem.indexOfScalar(u8, line, '-') orelse continue;
+-        const mlo = std.fmt.parseInt(usize, line[0..dash], 16) catch continue;
+-        const rest = line[dash + 1 ..];
+-        const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse continue;
+-        const mhi = std.fmt.parseInt(usize, rest[0..sp], 16) catch continue;
+-        if (addr < mlo or addr >= mhi) continue;
+-        if (rest.len < sp + 5) continue;
+-        const perms = rest[sp + 1 ..][0..4];
+-        const r = perms[0] == 'r';
+-        const w = perms[1] == 'w';
+-        const x = perms[2] == 'x';
+-        if (x and r and w) return 0x40; // PAGE_EXECUTE_READWRITE
+-        if (x and r) return 0x20; // PAGE_EXECUTE_READ
+-        if (x) return 0x10; // PAGE_EXECUTE
+-        if (r and w) return 0x04; // PAGE_READWRITE
+-        if (r) return 0x02; // PAGE_READONLY
+-        return 0x01; // PAGE_NOACCESS
++
++    // Only the beginning of a line is needed; skip any long path suffix.
++    var block: [4096]u8 = undefined;
++    var prefix: [128]u8 = undefined;
++    var count: usize = 0;
++    while (true) {
++        const len = linux.read(@intCast(fd), &block, block.len);
++        switch (linux.errno(len)) {
++            .INTR => continue,
++            .SUCCESS => {},
++            else => return null,
++        }
++        if (len == 0) break;
++        for (block[0..len]) |byte| {
++            if (byte != '\n') {
++                if (count < prefix.len) {
++                    prefix[count] = byte;
++                    count += 1;
++                }
++                continue;
++            }
++            const mapping = parseMapping(prefix[0..count]);
++            count = 0;
++            if (mapping) |region| {
++                if (address < region.base) return .{ .end = region.base };
++                if (address < region.end) return region;
++            }
++        }
+     }
+-    return 0x04;
++    return .{ .end = std.math.maxInt(usize) };
++}
++
++fn currentProtection(address: usize) u32 {
++    const mapped = queryMapping(address) orelse return 4;
++    return if (mapped.protect != 0) mapped.protect else 1;
+ }
+ 
+ /// The guest's static TLS, set up the way a 32-bit Windows process has it.

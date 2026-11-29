@@ -9,7 +9,7 @@ private:
 	bool m_isAzerty = false;
 
 	void ToggleSkew() const noexcept;
-	void Process(UINT msg, WPARAM wParam) const noexcept;
+	void Process(UINT msg, WPARAM wParam, LPARAM lParam) const noexcept;
 	void UpdateLayout() noexcept;
 
 	Option<float> m_speed{ "SkewSpeed", 300.f };

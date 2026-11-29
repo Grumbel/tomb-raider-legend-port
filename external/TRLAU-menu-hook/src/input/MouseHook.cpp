@@ -3,6 +3,21 @@
 
 #include "MouseHook.h"
 
+#ifdef TR7_WINS
+static void (WINAPI* s_SetMenuPointerMode)(BOOL);
+
+void MouseHook::Init() noexcept
+{
+	s_SetMenuPointerMode = reinterpret_cast<decltype(s_SetMenuPointerMode)>(
+		GetProcAddress(GetModuleHandleA("user32.dll"), "WinsSetMenuPointerMode"));
+}
+
+void MouseHook::DisableCursorLock(bool disable) noexcept
+{
+	if (s_SetMenuPointerMode)
+		s_SetMenuPointerMode(disable);
+}
+#else
 static bool s_disabled;
 static BOOL(WINAPI* s_SetCursorPos)(int, int);
 
@@ -26,3 +41,4 @@ void MouseHook::DisableCursorLock(bool disable) noexcept
 {
 	s_disabled = disable;
 }
+#endif

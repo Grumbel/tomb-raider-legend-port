@@ -72,10 +72,10 @@ index 253c6b4..d090fd6 100644
      sdl.SDL_Quit();
 diff --git a/native/wins_xr.zig b/native/wins_xr.zig
 new file mode 100644
-index 0000000..ba29496
+index 0000000..f1c6bba
 --- /dev/null
 +++ b/native/wins_xr.zig
-@@ -0,0 +1,610 @@
+@@ -0,0 +1,711 @@
 +// SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 +//! WINS_XR: show the presented image in an OpenXR headset, as a quad layer
 +//! (a virtual screen) in front of the viewer. Under WINS_STEREO each eye's
@@ -111,7 +111,13 @@ index 0000000..ba29496
 +const TYPE_SESSION_CREATE_INFO: i32 = 8;
 +const TYPE_SWAPCHAIN_CREATE_INFO: i32 = 9;
 +const TYPE_SESSION_BEGIN_INFO: i32 = 10;
++const TYPE_VIEW_LOCATE_INFO: i32 = 6;
++const TYPE_VIEW: i32 = 7;
++const TYPE_VIEW_STATE: i32 = 11;
 +const TYPE_FRAME_END_INFO: i32 = 12;
++const TYPE_COMPOSITION_LAYER_PROJECTION: i32 = 35;
++const TYPE_COMPOSITION_LAYER_PROJECTION_VIEW: i32 = 48;
++const VIEW_STATE_ORIENTATION_VALID_BIT: u64 = 0x1;
 +const TYPE_EVENT_DATA_BUFFER: i32 = 16;
 +const TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING: i32 = 17;
 +const TYPE_EVENT_DATA_SESSION_STATE_CHANGED: i32 = 18;
@@ -248,6 +254,31 @@ index 0000000..ba29496
 +    pose: Pose,
 +    size: [2]f32,
 +};
++const Fov = extern struct { angleLeft: f32 = 0, angleRight: f32 = 0, angleUp: f32 = 0, angleDown: f32 = 0 };
++const ViewLocateInfo = extern struct {
++    type: i32 = TYPE_VIEW_LOCATE_INFO,
++    next: ?*const anyopaque = null,
++    viewConfigurationType: i32 = VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
++    displayTime: Time,
++    space: Handle,
++};
++const ViewState = extern struct { type: i32 = TYPE_VIEW_STATE, next: ?*anyopaque = null, viewStateFlags: u64 = 0 };
++const View = extern struct { type: i32 = TYPE_VIEW, next: ?*anyopaque = null, pose: Pose = .{}, fov: Fov = .{} };
++const CompositionLayerProjectionView = extern struct {
++    type: i32 = TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,
++    next: ?*const anyopaque = null,
++    pose: Pose,
++    fov: Fov,
++    subImage: SwapchainSubImage,
++};
++const CompositionLayerProjection = extern struct {
++    type: i32 = TYPE_COMPOSITION_LAYER_PROJECTION,
++    next: ?*const anyopaque = null,
++    layerFlags: u64 = 0,
++    space: Handle,
++    viewCount: u32,
++    views: [*]const CompositionLayerProjectionView,
++};
 +const FrameEndInfo = extern struct {
 +    type: i32 = TYPE_FRAME_END_INFO,
 +    next: ?*const anyopaque = null,
@@ -298,6 +329,11 @@ index 0000000..ba29496
 +    std.debug.assert(@offsetOf(EventDataSessionStateChanged, "state") == 16);
 +    std.debug.assert(@offsetOf(InstanceProperties, "runtimeName") == 16);
 +    std.debug.assert(@sizeOf(SystemProperties) == 296);
++    std.debug.assert(@sizeOf(ViewLocateInfo) == 28);
++    std.debug.assert(@sizeOf(View) == 52);
++    std.debug.assert(@offsetOf(CompositionLayerProjectionView, "subImage") == 52);
++    std.debug.assert(@sizeOf(CompositionLayerProjectionView) == 80);
++    std.debug.assert(@sizeOf(CompositionLayerProjection) == 32);
 +}
 +
 +const Fns = struct {
@@ -325,6 +361,7 @@ index 0000000..ba29496
 +    xrWaitFrame: *const fn (Handle, *const InfoHeader, *FrameState) callconv(.c) Result,
 +    xrBeginFrame: *const fn (Handle, *const InfoHeader) callconv(.c) Result,
 +    xrEndFrame: *const fn (Handle, *const FrameEndInfo) callconv(.c) Result,
++    xrLocateViews: *const fn (Handle, *const ViewLocateInfo, *ViewState, u32, *u32, [*]View) callconv(.c) Result,
 +};
 +const GetInstanceProcAddr = *const fn (Handle, [*:0]const u8, *?*const anyopaque) callconv(.c) Result;
 +
@@ -358,6 +395,8 @@ index 0000000..ba29496
 +var g_sc_w: u32 = 0;
 +var g_sc_h: u32 = 0;
 +var g_fbo: host.GLuint = 0;
++/// A small dark image for the projection layer behind the screen.
++var g_bg_swapchain: Handle = 0;
 +/// Size and distance of the virtual screen, in meters.
 +var g_screen_width: f32 = 3.0;
 +var g_screen_distance: f32 = 2.5;
@@ -543,6 +582,8 @@ index 0000000..ba29496
 +}
 +
 +fn teardown() void {
++    if (g_bg_swapchain != 0) _ = x.xrDestroySwapchain(g_bg_swapchain);
++    g_bg_swapchain = 0;
 +    if (g_swapchain != 0) _ = x.xrDestroySwapchain(g_swapchain);
 +    if (g_session != 0) _ = x.xrDestroySession(g_session);
 +    if (g_instance != 0) _ = x.xrDestroyInstance(g_instance);
@@ -610,6 +651,45 @@ index 0000000..ba29496
 +    return true;
 +}
 +
++const BG_SIZE = 16;
++
++/// SteamVR shows the app's layers only behind its dashboard unless the app
++/// also submits a projection layer: with quads alone the view goes black once
++/// the dashboard closes. So the screen floats in front of a dark projection
++/// layer. Its image never changes, so it is drawn once.
++fn ensureBackground() bool {
++    if (g_bg_swapchain != 0) return true;
++    const info: SwapchainCreateInfo = .{
++        .usageFlags = SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT,
++        .format = g_format,
++        .width = BG_SIZE,
++        .height = BG_SIZE,
++    };
++    if (!check(x.xrCreateSwapchain(g_session, &info, &g_bg_swapchain), "xrCreateSwapchain (background)")) return false;
++    var images: [8]SwapchainImageOpenGL = @splat(.{});
++    var count: u32 = 0;
++    var index: u32 = 0;
++    const ok = check(x.xrEnumerateSwapchainImages(g_bg_swapchain, images.len, &count, &images), "xrEnumerateSwapchainImages (background)") and
++        check(x.xrAcquireSwapchainImage(g_bg_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }, &index), "xrAcquireSwapchainImage (background)");
++    if (!ok) {
++        _ = x.xrDestroySwapchain(g_bg_swapchain);
++        g_bg_swapchain = 0;
++        return false;
++    }
++    if (check(x.xrWaitSwapchainImage(g_bg_swapchain, &.{ .timeout = INFINITE_DURATION }), "xrWaitSwapchainImage (background)")) {
++        const gl = &host.gl;
++        gl.glBindFramebuffer(0x8CA9, g_fbo); // GL_DRAW_FRAMEBUFFER
++        gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, images[index].image, 0);
++        gl.glColorMask(1, 1, 1, 1);
++        gl.glClearColor(0.01, 0.01, 0.012, 1);
++        gl.glClear(0x4000); // GL_COLOR_BUFFER_BIT
++        gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, 0, 0);
++        gl.glBindFramebuffer(0x8CA9, 0);
++    }
++    _ = check(x.xrReleaseSwapchainImage(g_bg_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO }), "xrReleaseSwapchainImage (background)");
++    return true;
++}
++
 +/// One image to show: a framebuffer holding a `width` x `height` picture
 +/// whose row 0 is the top, as the D3D9 renderer keeps it.
 +pub const Eye = struct { fbo: host.GLuint, width: u32, height: u32 };
@@ -636,8 +716,29 @@ index 0000000..ba29496
 +    if (!check(x.xrBeginFrame(g_session, &.{ .type = TYPE_FRAME_BEGIN_INFO }), "xrBeginFrame")) return;
 +
 +    var quads: [2]CompositionLayerQuad = undefined;
-+    var layers: [2]*const anyopaque = undefined;
++    var proj_views: [2]CompositionLayerProjectionView = undefined;
++    var proj: CompositionLayerProjection = undefined;
++    var layers: [3]*const anyopaque = undefined;
 +    var n: u32 = 0;
++    // Clear jobs leave the scissor test on, and it limits blits and clears.
++    host.gl.glDisable(0x0C11); // GL_SCISSOR_TEST
++    if (fs.shouldRender != 0 and ensureBackground()) {
++        var vs: ViewState = .{};
++        var views: [2]View = .{ .{}, .{} };
++        var count: u32 = 0;
++        if (check(x.xrLocateViews(g_session, &.{ .displayTime = fs.predictedDisplayTime, .space = g_space }, &vs, views.len, &count, &views), "xrLocateViews") and
++            count == 2 and vs.viewStateFlags & VIEW_STATE_ORIENTATION_VALID_BIT != 0)
++        {
++            for (&proj_views, views) |*pv, v| pv.* = .{
++                .pose = v.pose,
++                .fov = v.fov,
++                .subImage = .{ .swapchain = g_bg_swapchain, .imageRect = .{ .x = 0, .y = 0, .width = BG_SIZE, .height = BG_SIZE } },
++            };
++            proj = .{ .space = g_space, .viewCount = 2, .views = &proj_views };
++            layers[0] = &proj;
++            n = 1;
++        }
++    }
 +    const w = eyes[0].width;
 +    const h = eyes[0].height;
 +    if (fs.shouldRender != 0 and w != 0 and h != 0 and ensureSwapchain(w * @as(u32, @intCast(eyes.len)), h)) {
@@ -666,9 +767,9 @@ index 0000000..ba29496
 +                    .pose = .{ .position = .{ .z = -g_screen_distance } },
 +                    .size = .{ g_screen_width, height_m },
 +                };
-+                layers[i] = &quads[i];
++                layers[n] = &quads[i];
++                n += 1;
 +            }
-+            n = @intCast(eyes.len);
 +        }
 +    }
 +    const end: FrameEndInfo = .{ .displayTime = fs.predictedDisplayTime, .layerCount = n, .layers = if (n != 0) &layers else null };

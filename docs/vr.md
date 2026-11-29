@@ -51,7 +51,6 @@ still alternates frames, as described below.
 | `WINS_XR_SCREEN_WIDTH` | `3.0` | Width of the virtual screen, in meters |
 | `WINS_XR_SCREEN_DISTANCE` | `2.5` | Distance of the virtual screen, in meters |
 | `WINS_XR_BACKGROUND` | `1` | `0` leaves out the dark projection layer behind the screen |
-| `WINS_XR_MIRROR` | `0` | `1` keeps updating the desktop window while the headset shows the game |
 | `WINS_XR_STATS` | `1` | `0` hides the per-second frame timings |
 | `XR_RUNTIME_JSON` | see below | OpenXR runtime manifest, which must be 32-bit |
 

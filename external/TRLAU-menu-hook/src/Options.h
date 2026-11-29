@@ -6,6 +6,48 @@
 #include "modules/Module.h"
 #include "Hook.h"
 
+class BaseOption
+{
+protected:
+	const char* m_name;
+
+public:
+	BaseOption(const char* name);
+
+	// Gets the name
+	const char* GetName()
+	{
+		return m_name;
+	}
+
+	// Methods to be implemented by Option<T>
+	virtual void LoadValue() noexcept = 0;
+	virtual void SaveValue() const noexcept = 0;
+	virtual size_t GetType() const noexcept = 0;
+	virtual void* GetValuePtr() noexcept = 0;
+};
+
+class Options : public Module
+{
+private:
+	std::vector<BaseOption*> m_options;
+	bool m_show = false;
+
+	void DrawOptions() noexcept;
+
+	void DrawCheckOption(const char* name, const char* description) const noexcept;
+	void DrawSliderOption(const char* name, const char* description, float min, float max) const noexcept;
+	void DrawComboOption(const char* name, const char* description, std::vector<const char*> items) const noexcept;
+
+public:
+	Options();
+
+	void OnDraw();
+	void SetVisible(bool visible) noexcept;
+	void AddOption(BaseOption* option);
+	BaseOption* FindOption(const char* name) const noexcept;
+};
+
 template <typename T>
 class Option : public BaseOption
 {
@@ -59,46 +101,4 @@ public:
 	{
 		return m_value;
 	}
-};
-
-class BaseOption
-{
-protected:
-	const char* m_name;
-
-public:
-	BaseOption(const char* name);
-
-	// Gets the name
-	const char* GetName()
-	{
-		return m_name;
-	}
-
-	// Methods to be implemented by Option<T>
-	virtual void LoadValue() noexcept = 0;
-	virtual void SaveValue() const noexcept = 0;
-	virtual size_t GetType() const noexcept = 0;
-	virtual void* GetValuePtr() noexcept = 0;
-};
-
-class Options : public Module
-{
-private:
-	std::vector<BaseOption*> m_options;
-	bool m_show = false;
-
-	void DrawOptions() noexcept;
-
-	void DrawCheckOption(const char* name, const char* description) const noexcept;
-	void DrawSliderOption(const char* name, const char* description, float min, float max) const noexcept;
-	void DrawComboOption(const char* name, const char* description, std::vector<const char*> items) const noexcept;
-
-public:
-	Options();
-
-	void OnDraw();
-	void SetVisible(bool visible) noexcept;
-	void AddOption(BaseOption* option);
-	BaseOption* FindOption(const char* name) const noexcept;
 };

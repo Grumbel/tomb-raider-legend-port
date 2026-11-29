@@ -43,6 +43,6 @@ namespace cdc
 
 		static PCDeviceManager* GetInstance();
 
-		friend class Hook;
+		friend class ::Hook;
 	};
 }

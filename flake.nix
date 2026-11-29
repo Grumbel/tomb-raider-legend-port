@@ -84,6 +84,23 @@
         '';
       };
 
+      mingw32 = pkgs.pkgsCross.mingw32;
+      menuHook = mingw32.stdenv.mkDerivation {
+        pname = "tr7-menu-hook";
+        version = "3892806";
+        src = ./external/TRLAU-menu-hook;
+        buildInputs = [ mingw32.windows.mcfgthreads ];
+        dontConfigure = true;
+        dontStrip = true;
+        enableParallelBuilding = true;
+        makeFlags = [ "-f" "${./native/tr7-menu-hook.mk}" ];
+        installPhase = ''
+          runHook preInstall
+          install -Dm644 TR7-Menu-Hook.asi "$out/lib/TR7-Menu-Hook.asi"
+          runHook postInstall
+        '';
+      };
+
       legend = pkgs.writeShellApplication {
         name = "tomb-raider-legend";
         runtimeInputs = [ pkgs.coreutils ];
@@ -237,6 +254,7 @@
       packages.${system} = {
         default = legend;
         inherit winrun32;
+        menu-hook = menuHook;
         with-menu-hook = withMenuHook;
       };
       apps.${system} = {

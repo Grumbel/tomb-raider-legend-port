@@ -228,7 +228,9 @@ void basic_pattern_impl::EnsureMatches(uint32_t maxCount)
 		}
 	}
 
+#if defined(_MSC_VER)
 	__try
+#endif
 	{
 		for (uintptr_t i = executable.begin(), end = executable.end() - maskSize; i <= end;)
 		{
@@ -250,9 +252,11 @@ void basic_pattern_impl::EnsureMatches(uint32_t maxCount)
 			else i += std::max(ptrdiff_t(1), j - Last[ptr[j]]);
 		}
 	}
+#if defined(_MSC_VER)
 	__except ((GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
 	{
 	}
+#endif
 
 	m_matched = true;
 }

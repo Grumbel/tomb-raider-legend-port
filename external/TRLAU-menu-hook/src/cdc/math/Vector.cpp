@@ -38,5 +38,7 @@ float cdc::Vector::operator -(cdc::Vector* b)
 	auto diff = _mm_sub_ps(vec128, b->vec128);
 	auto sqr = _mm_mul_ps(diff, diff);
 
-	return sqrtf(sqr.m128_f32[0] + sqr.m128_f32[1] + sqr.m128_f32[2]);
+	float components[4];
+	_mm_storeu_ps(components, sqr);
+	return sqrtf(components[0] + components[1] + components[2]);
 }

@@ -17,6 +17,19 @@ imported source.
 
 Catch2 is used by the optional upstream test target.
 
+## Build with Nix
+
+From the repository root, cross-compile the vendored TR7 sources with
+the flake's pinned i686 MinGW toolchain.
+
+```sh
+nix build .#menu-hook
+```
+
+The module is written to `result/lib/TR7-Menu-Hook.asi`. The MinGW
+runtime adds a PE TLS directory, which the current WINS loader rejects.
+The launch instructions below use a separately built MSVC module.
+
 ## Loading it under WINS
 
 The upstream Windows build uses Premake and MSVC. To produce the i386 PE

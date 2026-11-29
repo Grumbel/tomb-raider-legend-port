@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "MultiFileSystem.h"
 
 #include "Hook.h"

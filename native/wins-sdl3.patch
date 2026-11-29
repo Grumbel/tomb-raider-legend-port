@@ -1345,3 +1345,22 @@ diff --git a/native/winrun32.zig b/native/winrun32.zig
      // The real Steam client is loaded LATER, once the guest's image window is
      // reserved (see the image mapping below). The order matters and was
      // measured, not guessed:
+diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -1201,12 +1201,9 @@
+         const width: u64 = if (fmt == d3d.D3DFMT_INDEX32) 4 else 2;
+         const begin = @as(u64, job.start_index) * width;
+         if (begin + shape.count * width > len) return warnOnce(9, "a draw reads past the end of its index buffer; skipped");
+-        // The caller states which vertices the indices can name; passing that
+-        // on saves the driver a scan of the index data on every draw (the
+-        // vertices are client arrays, so it must know the range to copy).
+-        const lo: u32 = job.min_index;
+-        const hi: u32 = lo +| @as(u32, @intCast(@min(span, std.math.maxInt(u32)))) -| 1;
+-        gl.glDrawRangeElements(shape.mode, lo, hi, @intCast(shape.count), if (width == 4) 0x1405 else 0x1403, ptr + @as(usize, @intCast(begin)));
++        // Let GL use the actual indices to size its client-array upload.
++        // The D3D bounds may include vertices this draw never references.
++        gl.glDrawElements(shape.mode, @intCast(shape.count), if (width == 4) 0x1405 else 0x1403, ptr + @as(usize, @intCast(begin)));
+     } else {
+         gl.glDrawArrays(shape.mode, @intCast(first), @intCast(shape.count));
+     }

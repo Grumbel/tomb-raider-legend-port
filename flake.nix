@@ -72,6 +72,7 @@
           git apply ${./native/wins-d3d9-dirty-chunks.patch}
           git apply ${./native/wins-openxr-projection.patch}
           git apply ${./native/wins-openxr-stereo.patch}
+          git apply ${./native/wins-stereo-same-frame.patch}
           runHook postPatch
         '';
 

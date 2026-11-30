@@ -43,8 +43,7 @@ Start SteamVR (with ALVR) first. The game appears on a flat virtual
 screen 3 m wide, 2.5 m in front of where the headset was when the session
 started. Each headset eye gets its own game image. The desktop mirror
 shows the images side by side, and `WINS_STEREO=cross` swaps their order
-in the mirror. The game still alternates frames between eyes, as
-described below.
+in the mirror. Both images come from the same game frame.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -87,9 +86,10 @@ the runtime may show its own loading view.
 
 ## How it works
 
-`native/wins-stereo.patch` implements alternate-frame stereo in the WINS
-D3D9 translator. It renders two frames for the left eye, then two for
-the right, and keeps the latest image of each eye for presentation.
+The WINS D3D9 translator executes each draw for both eyes before
+returning to the game. It uses separate back buffers, depth/stencil
+buffers and GPU render targets, and shares the input meshes and ordinary
+textures. A present submits both views from the same game frame.
 
 Each vertex shader ends by moving the clip-space position, as NVIDIA
 3D Vision did:
@@ -119,28 +119,17 @@ The translator recognizes the bare projection, with
 which also works for positions scaled by the CPU.
 
 Legend draws part of the scene into a 400×300 target and composites it,
-so scaled copies of the scene get the same clip-space shift. Its glow
-blends each frame with the previous frame's glow through two 400×300
-targets that it swaps every frame. With one copy per target and one
-frame per eye, each eye fed on the other eye's glow. That showed a
-translucent second Lara at the other eye's position. Each eye therefore
-renders into its own copy of every screen-shaped render target. Each
-eye also gets two frames in a row, so the swap completes a cycle within
-one eye. A copy an eye never rendered into reads the other eye's copy.
-
-The two eyes are two frames apart, so moving objects show a small
-vertical or depth error. Real VR needs both eyes rendered from the same
-frame, as described in stage 2 below.
+so scaled copies of the scene get the same clip-space shift. Glow and
+other effects that read back a previous frame use each eye's own
+render targets.
 
 ## Plan
 
-1. **OpenXR session.** Implemented in `native/wins-openxr.patch`
-   (`wins_xr.zig`), see "Run in a headset" above. It still needs a test
-   on the real headset.
-2. **Stereo from one game frame.** Record the draw stream of a frame
-   and replay it once per eye, instead of alternating frames. The
-   replay reuses the per-eye render targets above. Each eye's offset
-   comes from the OpenXR view poses instead of the fixed separation.
+1. **OpenXR session.** The game submits a virtual screen in the
+   headset's projection layer.
+2. **Stereo from one game frame.** Both eyes render from the same
+   guest state. Game-camera separation still uses the fixed stereo
+   settings above.
 3. **Head tracking.** Apply the head pose to the game camera. The menu
    hook already locates the camera (`CAMERA_GetCamera`, `wcTransform`,
    `projDistance`). Rotating the view in the translator only would

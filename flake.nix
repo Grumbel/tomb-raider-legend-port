@@ -74,6 +74,7 @@
           git apply ${./native/wins-openxr-stereo.patch}
           git apply ${./native/wins-stereo-same-frame.patch}
           git apply ${./native/wins-tr7-vr-camera.patch}
+          git apply ${./native/wins-openxr-immersive.patch}
           runHook postPatch
         '';
 
@@ -155,6 +156,8 @@
                                           Height: 480-4096.
             --vr                         Show a stereo virtual screen in an OpenXR
                                           headset. Set WINS_STEREO=0 for mono.
+            --vr-immersive               Use the headset projection and tracking
+                                          with Legend's third-person camera.
             --vr-head-tracking           Enable VR and steer the game camera
                                           with headset rotation.
             --fov DEGREES                Override the game camera's reference
@@ -197,9 +200,12 @@
                 export WINS_FULLSCREEN=1
                 shift
                 ;;
-              --vr|--vr-head-tracking)
+              --vr|--vr-head-tracking|--vr-immersive)
                 if [[ "$1" == --vr-head-tracking ]]; then
                   export WINS_XR_HEAD_TRACKING=1
+                fi
+                if [[ "$1" == --vr-immersive ]]; then
+                  export WINS_XR_IMMERSIVE=1
                 fi
                 export WINS_XR=1
                 export WINS_STEREO="''${WINS_STEREO-parallel}"

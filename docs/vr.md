@@ -40,7 +40,30 @@ WINS_STEREO=0 nix run . -- --vr        # mono virtual screen
 nix run . -- --vr-head-tracking --fov 85
 ```
 
-Start SteamVR (with ALVR) first. The game appears on a flat virtual
+For immersive third-person play:
+
+```sh
+nix run . -- --vr-immersive
+```
+
+Legend keeps its third-person camera and controls. The headset's
+rotation and position are applied relative to that camera, and the eye
+separation comes from OpenXR. During gameplay each eye fills its own
+projection. The virtual screen handles videos and menus that do not
+provide a tracked game camera.
+
+The game back buffers use the headset's recommended per-eye dimensions
+within the game's supported resolution range. Use `--resolution` to
+choose a lower internal size if needed. The OpenXR swapchains still use
+the runtime's recommendation. The game renders a symmetric frustum wide
+enough for both eyes, and the projection shader maps it into each eye's
+asymmetric FOV. Fast head motion can expose the source image's edge.
+The HUD is part of the game image and can be cropped at the edges.
+
+`WINS_XR_GAME_UNITS_PER_METER` sets the scale of positional movement
+and stereo eye separation in game units. It defaults to 512.
+
+Start SteamVR (with ALVR) first. In `--vr` the game appears on a flat virtual
 screen 3 m wide, 2.5 m in front of where the headset was when the session
 started. Each headset eye gets its own game image. The desktop mirror
 shows the images side by side, and `WINS_STEREO=cross` swaps their order
@@ -139,11 +162,11 @@ render targets.
 1. **OpenXR session.** The game submits a virtual screen in the
    headset's projection layer.
 2. **Stereo from one game frame.** Both eyes render from the same
-   guest state. Game-camera separation still uses the fixed stereo
-   settings above.
+   guest state. The virtual screen uses the fixed stereo settings
+   above. Immersive mode uses the headset's eye separation.
 3. **Head tracking.** The opt-in game camera uses headset rotation
-   before Legend builds its culling frustum. Positional tracking in
-   game space and immersive projection are future work.
+   before Legend builds its culling frustum. Immersive mode also
+   applies positional head motion and fills the headset projection.
 4. **Controllers.** Map OpenXR controller input to the XInput device
    that WINS already emulates.
 

@@ -1,0 +1,599 @@
+diff --git a/native/winrun32.zig b/native/winrun32.zig
+index 2e88bed..c2bed1e 100644
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -6324,23 +6324,28 @@ fn tr7MakeExecutable(image: [*]u8, handle: *Tr7PeHandle) callconv(.c) i32 {
+ }
+ 
+ fn patchTr7Resolution(image: []u8) void {
+-    const raw = getenv("WINS_TR7_RESOLUTION") orelse return;
+-    const spec = std.mem.sliceTo(raw, 0);
+-    const separator = std.mem.indexOfScalar(u8, spec, 'x');
+-    if (separator) |x| {
+-        const width = parseTr7Dimension(spec[0..x]) orelse 0;
+-        const height = parseTr7Dimension(spec[x + 1 ..]) orelse 0;
+-        if (width >= 640 and width <= 4096 and height >= 480 and height <= 4096) {
+-            // Change the two windowed size defaults before the guest uses them
+-            // to allocate its back buffer, depth surface and viewport.
+-            std.mem.writeInt(u32, image[0x469c..][0..4], width, .little);
+-            std.mem.writeInt(u32, image[0x46a6..][0..4], height, .little);
+-            std.debug.print("[WINS:TR7] Requested render resolution {d}x{d}\n", .{ width, height });
+-            return;
++    const xr = @import("wins_xr.zig");
++    if (getenv("WINS_TR7_RESOLUTION")) |raw| {
++        const spec = std.mem.sliceTo(raw, 0);
++        if (std.mem.indexOfScalar(u8, spec, 'x')) |separator| {
++            const width = parseTr7Dimension(spec[0..separator]) orelse 0;
++            const height = parseTr7Dimension(spec[separator + 1 ..]) orelse 0;
++            if (width >= 640 and width <= 4096 and height >= 480 and height <= 4096) {
++                setTr7Resolution(image, width, height);
++                return;
++            }
+         }
++        std.debug.print("[WINS:TR7] Expected WIDTHxHEIGHT with width 640–4096 and height 480–4096.\n", .{});
++        linux.exit_group(2);
+     }
+-    std.debug.print("[WINS:TR7] Expected WIDTHxHEIGHT with width 640–4096 and height 480–4096.\n", .{});
+-    linux.exit_group(2);
++    if (xr.recommendedGameResolution()) |size| setTr7Resolution(image, size.width, size.height);
++}
++
++fn setTr7Resolution(image: []u8, width: u32, height: u32) void {
++    // Change the defaults before the game allocates its back buffer and viewport.
++    std.mem.writeInt(u32, image[0x469c..][0..4], width, .little);
++    std.mem.writeInt(u32, image[0x46a6..][0..4], height, .little);
++    std.debug.print("[WINS:TR7] Requested render resolution {d}x{d}\n", .{ width, height });
+ }
+ 
+ fn parseTr7Dimension(digits: []const u8) ?u32 {
+diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
+index b150572..4497b6b 100644
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -59,8 +59,8 @@ fn eyeCount() usize {
+ /// Presents through additional swap chains, for WINS_D3D9_CAPTURE.
+ var g_swap_frame: u64 = 0;
+ 
+-fn stereoShift(dev: *const Device) f32 {
+-    if (stereo_mode == .off) return 0;
++fn stereoShift(dev: *const Device) ?f32 {
++    if (stereo_mode == .off) return null;
+     var w = g_w;
+     var h = g_h;
+     if (dev.render_targets[0]) |s| {
+@@ -70,10 +70,11 @@ fn stereoShift(dev: *const Device) f32 {
+     // Scaled copies of the scene (Legend draws Lara into a half-size target
+     // for its post-processing) need the same clip-space shift; targets of
+     // another shape (shadow maps, reflections) get none.
+-    if (g_scene_w != 0 and !sceneShaped(w, h)) return 0;
++    if (g_scene_w != 0 and !sceneShaped(w, h)) return null;
+     // Draws without a depth test (HUD, menus, full-screen passes) stay on the screen plane.
+-    if (dev.render_states[7] == 0) return 0; // D3DRS_ZENABLE
++    if (dev.render_states[7] == 0) return null; // D3DRS_ZENABLE
+     if (dev.active_vs != null and isProjectionOnly(dev.vs_consts[0..4])) {
++        xr.noteGameProjection(dev.vs_consts[0][0], dev.vs_consts[1][1]);
+         g_proj_a = dev.vs_consts[2][2];
+         g_proj_b = -dev.vs_consts[2][3];
+     }
+@@ -1620,8 +1621,14 @@ fn drawEye(job: *DrawJob) void {
+     }
+     if (prog.loc_stereo >= 0) {
+         const pretransformed = if (prog.fixed_key) |fk| prog.vs == null and fk.pretransformed else false;
+-        const shift = if (pretransformed) 0 else stereoShift(dev);
+-        const sv = [4]f32{ shift, stereo_convergence, g_proj_a, g_proj_b };
++        const shift = if (pretransformed) null else stereoShift(dev);
++        const physical_shift = if (shift != null) xr.eyeProjectionShift(g_eye) else null;
++        const sv = [4]f32{
++            physical_shift orelse shift orelse 0,
++            if (physical_shift != null) -1 else stereo_convergence,
++            g_proj_a,
++            g_proj_b,
++        };
+         if (sh.fresh or !std.mem.eql(f32, &sv, &sh.stereo)) {
+             gl.glUniform4fv(prog.loc_stereo, 1, &sv);
+             sh.stereo = sv;
+diff --git a/native/wins_d3d9_shader.zig b/native/wins_d3d9_shader.zig
+index 614499b..e7c2804 100644
+--- a/native/wins_d3d9_shader.zig
++++ b/native/wins_d3d9_shader.zig
+@@ -30,7 +30,8 @@ pub const SamplerKind = enum(u8) { none = 0, tex2d = 2, cube = 3, volume = 4 };
+ /// A, B) for a projection whose clip z is A * depth - B. The view depth comes
+ /// from z / w, so homogeneously scaled positions get the same offset. Vertices
+ /// on the near plane (Legend's letterbox bars and HUD) and at w == 1 stay on
+-/// the screen plane.
++/// the screen plane. A negative convergence selects a physical eye offset
++/// with parallel axes and zero disparity at infinity.
+ pub const stereo_glsl =
+     \\uniform vec4 wins_stereo;
+     \\float winsStereoShift(vec4 p) {{
+@@ -42,6 +43,7 @@ pub const stereo_glsl =
+     \\        near = wins_stereo.w / wins_stereo.z;
+     \\    }}
+     \\    if (depth <= near * 1.001) return 0.0;
++    \\    if (wins_stereo.y < 0.0) return wins_stereo.x * p.w / depth;
+     \\    return wins_stereo.x * p.w * (1.0 - wins_stereo.y / depth);
+     \\}}
+     \\
+diff --git a/native/wins_gl.zig b/native/wins_gl.zig
+index d0fa39a..08b0c44 100644
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -371,7 +371,7 @@ pub fn serveGuest(comptime guest: fn (std.process.Init) anyerror!void, init: std
+     const worker = try std.Thread.spawn(.{}, Worker.execute, .{ init, &result });
+     serve();
+     worker.join();
+-    if (g_context != null) xr.shutdown();
++    xr.shutdown();
+     if (g_context != null) _ = sdl.SDL_GL_DestroyContext(g_context);
+     if (g_window != null) sdl.SDL_DestroyWindow(g_window);
+     sdl.SDL_Quit();
+diff --git a/native/wins_tr7_camera.zig b/native/wins_tr7_camera.zig
+index 88b57b1..3d62a79 100644
+--- a/native/wins_tr7_camera.zig
++++ b/native/wins_tr7_camera.zig
+@@ -23,6 +23,7 @@ extern fn getenv([*:0]const u8) ?[*:0]const u8;
+ 
+ var head_tracking = false;
+ var focal_distance: ?f32 = null;
++var headset_focal_distance: ?f32 = null;
+ 
+ const Hook = struct {
+     site: usize,
+@@ -71,7 +72,7 @@ pub fn install(image: []u8) void {
+         .{ .site = 0x5a4299, .target = build_frustum, .replacement = adjustedFrustum },
+     };
+     if (head_tracking) installHooks(&transform_hooks, image, "head tracking");
+-    if (focal_distance != null) installHooks(&fov_hooks, image, "field of view");
++    if (focal_distance != null or xr.immersiveRequested()) installHooks(&fov_hooks, image, "field of view");
+ }
+ 
+ fn installHooks(hooks: []const Hook, image: []u8, name: []const u8) void {
+@@ -88,15 +89,24 @@ fn trackedTransform(camera: Tr7Camera) callconv(GuestC) void {
+     const original: CameraFn = @ptrFromInt(build_transform);
+     original(camera);
+     if (@intFromPtr(camera) != main_camera) return;
+-    const head = xr.cameraRotation() orelse return;
++    headset_focal_distance = null;
++    const pose = xr.gameCamera() orelse return;
++    headset_focal_distance = pose.focal_distance;
++    const head = pose.rotation;
+     // Legend's camera basis is right, down, forward. OpenXR's is right,
+     // up, back. Invert the head rotation and flip Y and Z, then apply it
+     // to each column of the world-to-view transform, including the translation.
+     const into_view = xr.Quaternion{ .x = -head.x, .y = head.y, .z = head.z, .w = head.w };
+     for (view_matrices) |offset| {
+         const matrix: *align(16) Transform = @ptrFromInt(@intFromPtr(camera) + offset);
+-        for (matrix) |*column| {
+-            const v = into_view.rotate(.{ .x = column[0], .y = column[1], .z = column[2] });
++        for (matrix, 0..) |*column, i| {
++            var point: xr.Vector3 = .{ .x = column[0], .y = column[1], .z = column[2] };
++            if (i == 3) {
++                point.x -= pose.translation.x;
++                point.y += pose.translation.y;
++                point.z += pose.translation.z;
++            }
++            const v = into_view.rotate(point);
+             column[0] = v.x;
+             column[1] = v.y;
+             column[2] = v.z;
+@@ -107,7 +117,7 @@ fn trackedTransform(camera: Tr7Camera) callconv(GuestC) void {
+ fn adjustedFrustum(camera: Tr7Camera) callconv(GuestC) void {
+     const original: CameraFn = @ptrFromInt(build_frustum);
+     if (@intFromPtr(camera) != main_camera) return original(camera);
+-    const focal = focal_distance orelse return original(camera);
++    const focal = headset_focal_distance orelse focal_distance orelse return original(camera);
+     const distance: *f32 = @ptrFromInt(@intFromPtr(camera) + projection_distance);
+     // Geometry and effects also read this field directly later in the frame.
+     distance.* = focal;
+diff --git a/native/wins_xr.zig b/native/wins_xr.zig
+index 830c69b..b456db8 100644
+--- a/native/wins_xr.zig
++++ b/native/wins_xr.zig
+@@ -46,6 +46,7 @@ const TYPE_COMPOSITION_LAYER_PROJECTION: i32 = 35;
+ const TYPE_COMPOSITION_LAYER_PROJECTION_VIEW: i32 = 48;
+ const TIMEOUT_EXPIRED: Result = 1;
+ const SPACE_LOCATION_ORIENTATION_VALID_BIT: u64 = 0x1;
++const SPACE_LOCATION_POSITION_VALID_BIT: u64 = 0x2;
+ const VIEW_STATE_POSE_VALID_BITS: u64 = 0x3; // orientation and position
+ const TYPE_EVENT_DATA_BUFFER: i32 = 16;
+ const TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING: i32 = 17;
+@@ -164,7 +165,7 @@ pub const Quaternion = extern struct {
+         };
+     }
+ };
+-const Vector3 = extern struct { x: f32 = 0, y: f32 = 0, z: f32 = 0 };
++pub const Vector3 = extern struct { x: f32 = 0, y: f32 = 0, z: f32 = 0 };
+ const Pose = extern struct { orientation: Quaternion = .{}, position: Vector3 = .{} };
+ const ReferenceSpaceCreateInfo = extern struct {
+     type: i32 = TYPE_REFERENCE_SPACE_CREATE_INFO,
+@@ -365,11 +366,19 @@ var g_instance: Handle = 0;
+ var g_session: Handle = 0;
+ var g_space: Handle = 0;
+ var g_head_space: Handle = 0;
+-var g_head_origin: ?Quaternion = null;
++var g_head_origin: ?Pose = null;
++var g_origin_position_valid = false;
++var g_source_head: ?Quaternion = null;
++var g_game_projection: ?[2]f32 = null;
++var g_headset_lens: ?HeadsetLens = null;
++var g_immersive = false;
++var g_logged_immersive = false;
++var g_units_per_meter: f32 = 512;
++var g_view_configs: [2]ViewConfigurationView = @splat(.{});
+ var g_head_recenter: ?Time = null;
+ var g_camera_time: Time = 0;
+ var g_camera_sampled = false;
+-var g_camera_rotation: ?Quaternion = null;
++var g_camera: ?GameCamera = null;
+ var g_system: u64 = 0;
+ var g_format: i64 = 0;
+ const Swapchain = struct {
+@@ -476,42 +485,154 @@ pub fn requested() bool {
+     return s.len != 0 and !std.mem.eql(u8, s, "0");
+ }
+ 
++pub fn immersiveRequested() bool {
++    const value = getenv("WINS_XR_IMMERSIVE") orelse return false;
++    return requested() and std.mem.eql(u8, std.mem.span(value), "1");
++}
++
+ pub fn headTrackingRequested() bool {
++    if (immersiveRequested()) return true;
+     const value = getenv("WINS_XR_HEAD_TRACKING") orelse return false;
+     return requested() and std.mem.eql(u8, std.mem.span(value), "1");
+ }
+ 
++pub const GameResolution = struct { width: u32, height: u32 };
++
++/// Runs before Windows creates the D3D9 device. View recommendations are
++/// system properties and do not require a GL context or a session.
++pub fn recommendedGameResolution() ?GameResolution {
++    if (!immersiveRequested()) return null;
++    var result: ?GameResolution = null;
++    host.runHost(&probeResolution, &result);
++    return result;
++}
++
++fn probeResolution(raw: ?*anyopaque) void {
++    const result: *?GameResolution = @ptrCast(@alignCast(raw.?));
++    if (!setupInstance()) {
++        destroyInstance();
++        return;
++    }
++    const a, const b = g_view_configs;
++    result.* = .{
++        .width = std.math.clamp(@max(a.recommendedImageRectWidth, b.recommendedImageRectWidth), 640, 4096),
++        .height = std.math.clamp(@max(a.recommendedImageRectHeight, b.recommendedImageRectHeight), 480, 4096),
++    };
++}
++
++pub const GameCamera = struct {
++    rotation: Quaternion,
++    /// Relative to the neutral head, GL axes, in game units.
++    translation: Vector3 = .{},
++    focal_distance: ?f32 = null,
++};
++
++const HeadsetLens = struct {
++    focal_distance: f32,
++    eye_x: [2]f32,
++};
++
++/// Use a symmetric game-camera frustum that covers both headset views.
++fn locateHeadsetLens(time: Time) ?HeadsetLens {
++    var views: [2]View = @splat(.{});
++    var vs: ViewState = .{};
++    var count: u32 = 0;
++    if (!check(x.xrLocateViews(g_session, &.{ .displayTime = time, .space = g_head_space }, &vs, views.len, &count, &views), "xrLocateViews (head space)") or
++        count != views.len or vs.viewStateFlags & VIEW_STATE_POSE_VALID_BITS != VIEW_STATE_POSE_VALID_BITS) return null;
++    var extent_x: f32 = 0;
++    var extent_y: f32 = 0;
++    for (views) |view| {
++        const fov = view.fov;
++        for ([_]f32{ @tan(fov.angleLeft), @tan(fov.angleRight) }) |side| {
++            for ([_]f32{ @tan(fov.angleDown), @tan(fov.angleUp) }) |vertical| {
++                const ray = view.pose.orientation.rotate(.{ .x = side, .y = vertical, .z = -1 });
++                if (ray.z >= -0.01) return null;
++                extent_x = @max(extent_x, @abs(ray.x / ray.z));
++                extent_y = @max(extent_y, @abs(ray.y / ray.z));
++            }
++        }
++    }
++    if (!std.math.isFinite(extent_x) or !std.math.isFinite(extent_y) or extent_x <= 0 or extent_y <= 0) return null;
++    // Leave room for rotational reprojection between game render and submit.
++    const focal = @min(256 / extent_x, 224 / extent_y) / 1.12;
++    return .{
++        .focal_distance = focal,
++        .eye_x = .{ views[0].pose.position.x, views[1].pose.position.x },
++    };
++}
++
+ /// Read the same predicted head orientation for every camera setup before
+ /// the next present. Only the GL thread calls the OpenXR runtime.
+-pub fn cameraRotation() ?Quaternion {
+-    var rotation: ?Quaternion = null;
+-    host.run(&sampleCamera, &rotation);
+-    return rotation;
++pub fn gameCamera() ?GameCamera {
++    var camera: ?GameCamera = null;
++    host.run(&sampleCamera, &camera);
++    return camera;
+ }
+ 
+ fn sampleCamera(raw: ?*anyopaque) void {
+-    const out: *?Quaternion = @ptrCast(@alignCast(raw.?));
++    const out: *?GameCamera = @ptrCast(@alignCast(raw.?));
+     if (g_state != .running or g_head_space == 0 or g_camera_time == 0) return;
+     if (!g_camera_sampled) {
+         g_camera_sampled = true;
+         if (g_head_recenter) |time| {
+             if (g_camera_time >= time) {
+                 g_head_origin = null;
+-                g_camera_rotation = null;
++                g_origin_position_valid = false;
++                g_camera = null;
++                g_source_head = null;
+                 g_head_recenter = null;
+             }
+         }
+         var location: SpaceLocation = .{};
+         if (check(x.xrLocateSpace(g_head_space, g_space, g_camera_time, &location), "xrLocateSpace (head)") and location.flags & SPACE_LOCATION_ORIENTATION_VALID_BIT != 0) {
+-            const head = location.pose.orientation;
++            const head = location.pose;
++            const position_valid = location.flags & SPACE_LOCATION_POSITION_VALID_BIT != 0;
+             if (g_head_origin == null) {
+                 g_head_origin = head;
++                g_origin_position_valid = position_valid;
+                 std.debug.print("[WINS:XR] game camera head tracking centered\n", .{});
+             }
+-            g_camera_rotation = g_head_origin.?.inverse().mul(head);
++            if (position_valid and !g_origin_position_valid) {
++                g_head_origin.?.position = head.position;
++                g_origin_position_valid = true;
++            }
++            const origin = g_head_origin.?;
++            var camera: GameCamera = .{ .rotation = origin.orientation.inverse().mul(head.orientation) };
++            if (g_immersive) {
++                if (g_headset_lens == null) g_headset_lens = locateHeadsetLens(g_camera_time);
++                if (g_headset_lens) |lens| camera.focal_distance = lens.focal_distance;
++                if (g_camera) |last| camera.translation = last.translation;
++                if (position_valid) {
++                    const offset = origin.orientation.inverse().rotate(.{
++                        .x = head.position.x - origin.position.x,
++                        .y = head.position.y - origin.position.y,
++                        .z = head.position.z - origin.position.z,
++                    });
++                    camera.translation = .{
++                        .x = offset.x * g_units_per_meter,
++                        .y = offset.y * g_units_per_meter,
++                        .z = offset.z * g_units_per_meter,
++                    };
++                }
++            }
++            g_camera = camera;
++            g_source_head = head.orientation;
+         }
+     }
+-    out.* = g_camera_rotation;
++    out.* = g_camera;
++}
++
++pub fn noteGameProjection(x_scale: f32, y_scale: f32) void {
++    if (!g_immersive or g_source_head == null) return;
++    if (std.math.isFinite(x_scale) and std.math.isFinite(y_scale) and x_scale != 0 and y_scale != 0)
++        g_game_projection = .{ @abs(x_scale), @abs(y_scale) };
++}
++
++pub fn eyeProjectionShift(eye: u1) ?f32 {
++    if (!g_immersive or g_source_head == null) return null;
++    const lens = g_headset_lens orelse return null;
++    const scale = if (g_game_projection) |projection| projection[0] else lens.focal_distance / 256;
++    return -lens.eye_x[eye] * g_units_per_meter * scale;
+ }
+ 
+ fn envFloat(name: [*:0]const u8, default: f32) f32 {
+@@ -590,7 +711,8 @@ fn graphicsBinding() ?GraphicsBindingOpenGLXlib {
+     };
+ }
+ 
+-fn setup() bool {
++fn setupInstance() bool {
++    if (g_instance != 0) return true;
+     // dlopen from winrun32 itself, so that its RUNPATH finds the loader.
+     const lib = dlopen("libopenxr_loader.so.1", 2) orelse { // RTLD_NOW
+         std.debug.print("[WINS:XR] cannot load the OpenXR loader: {s}\n", .{dlerror() orelse "?"});
+@@ -607,12 +729,10 @@ fn setup() bool {
+         return false;
+     }
+     x.xrCreateInstance = @ptrCast(create_fn.?);
+-    // SteamVR's vrclient.so links libuuid.so.1 and looks for libvulkan.so.1
+-    // by name; NixOS has neither on the default search path (without the
+-    // Vulkan loader xrCreateInstance fails with XR_ERROR_RUNTIME_FAILURE).
+-    // Load both from winrun32's RUNPATH first: a loaded library is found by
+-    // its name. libGL and libEGL are loaded already for the window.
+-    inline for (.{ "libuuid.so.1", "libvulkan.so.1" }) |name| {
++    // SteamVR's vrclient.so links libGL and libuuid and opens Vulkan by
++    // name. Load them from winrun32's RUNPATH before loading the runtime.
++    // The immersive resolution probe runs before SDL has loaded OpenGL.
++    inline for (.{ "libGL.so.1", "libuuid.so.1", "libvulkan.so.1" }) |name| {
+         if (dlopen(name, 0x102) == null) // RTLD_NOW | RTLD_GLOBAL
+             std.debug.print("[WINS:XR] cannot preload " ++ name ++ ": {s}\n", .{dlerror() orelse "?"});
+     }
+@@ -647,6 +767,19 @@ fn setup() bool {
+     var sys: SystemProperties = .{};
+     if (x.xrGetSystemProperties(g_instance, g_system, &sys) >= 0)
+         std.debug.print("[WINS:XR] system \"{s}\", max swapchain {d}x{d}\n", .{ std.mem.sliceTo(&sys.systemName, 0), sys.maxSwapchainImageWidth, sys.maxSwapchainImageHeight });
++    var count: u32 = 0;
++    return check(x.xrEnumerateViewConfigurationViews(g_instance, g_system, VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, g_view_configs.len, &count, &g_view_configs), "xrEnumerateViewConfigurationViews") and count == g_view_configs.len;
++}
++
++fn destroyInstance() void {
++    if (g_instance != 0) _ = x.xrDestroyInstance(g_instance);
++    g_instance = 0;
++}
++
++fn setup() bool {
++    if (!setupInstance()) return false;
++    g_immersive = immersiveRequested();
++    g_units_per_meter = envFloat("WINS_XR_GAME_UNITS_PER_METER", g_units_per_meter);
+     var req: GraphicsRequirementsOpenGL = .{};
+     if (!check(x.xrGetOpenGLGraphicsRequirementsKHR(g_instance, g_system, &req), "xrGetOpenGLGraphicsRequirementsKHR")) return false;
+ 
+@@ -679,9 +812,7 @@ fn setup() bool {
+         std.debug.print("[WINS:XR] the runtime offers neither GL_SRGB8_ALPHA8 nor GL_RGBA8 swapchains\n", .{});
+         return false;
+     }
+-    var configs: [2]ViewConfigurationView = @splat(.{});
+-    if (!check(x.xrEnumerateViewConfigurationViews(g_instance, g_system, VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, configs.len, &count, &configs), "xrEnumerateViewConfigurationViews") or count != configs.len) return false;
+-    for (&g_swapchains, configs) |*sc, config| {
++    for (&g_swapchains, g_view_configs) |*sc, config| {
+         if (!sc.create(config)) return false;
+         std.debug.print("[WINS:XR] projection swapchain {d}x{d}, {d} images\n", .{ sc.width, sc.height, sc.images.len });
+     }
+@@ -700,10 +831,12 @@ fn setup() bool {
+ fn teardown() void {
+     const gl = &host.gl;
+     // Finish drawing to the runtime-owned images before destroying them.
+-    if (g_fbo[1] != 0) gl.glFinish();
+-    gl.glDeleteFramebuffers(g_fbo.len, &g_fbo[0]);
+-    gl.glDeleteVertexArrays(1, &g_vao);
+-    gl.glDeleteTextures(1, &g_source_texture);
++    if (g_fbo[0] != 0) {
++        gl.glFinish();
++        gl.glDeleteFramebuffers(g_fbo.len, &g_fbo[0]);
++    }
++    if (g_vao != 0) gl.glDeleteVertexArrays(1, &g_vao);
++    if (g_source_texture != 0) gl.glDeleteTextures(1, &g_source_texture);
+     if (g_program != 0) gl.glDeleteProgram(g_program);
+     g_fbo = @splat(0);
+     g_vao = 0;
+@@ -717,12 +850,14 @@ fn teardown() void {
+     g_space = 0;
+     g_head_origin = null;
+     g_head_recenter = null;
+-    g_camera_rotation = null;
++    g_camera = null;
++    g_source_head = null;
++    g_game_projection = null;
++    g_headset_lens = null;
+     g_camera_time = 0;
+     if (g_session != 0) _ = x.xrDestroySession(g_session);
+-    if (g_instance != 0) _ = x.xrDestroyInstance(g_instance);
+     g_session = 0;
+-    g_instance = 0;
++    destroyInstance();
+ }
+ 
+ fn pollEvents() void {
+@@ -745,7 +880,9 @@ fn pollEvents() void {
+                         g_state = .idle;
+                         g_camera_time = 0;
+                         g_head_origin = null;
+-                        g_camera_rotation = null;
++                        g_origin_position_valid = false;
++                        g_camera = null;
++                        g_source_head = null;
+                         std.debug.print("[WINS:XR] session stopped\n", .{});
+                     },
+                     SESSION_STATE_EXITING, SESSION_STATE_LOSS_PENDING => {
+@@ -799,9 +936,14 @@ const projection_fragment =
+     \\    color = vec4(0.01, 0.01, 0.012, 1.0);
+     \\    if (ray.z >= 0.0 || origin.z <= -screen.z)
+     \\        return;
+-    \\    vec2 hit = origin.xy + ray.xy * ((-screen.z - origin.z) / ray.z);
+-    \\    // D3D9 row zero is the top of the game image.
+-    \\    vec2 uv = hit / vec2(screen.x, -screen.y) + 0.5;
++    \\    // Immersive rays are expressed in the rendered head pose's basis.
++    \\    vec2 uv;
++    \\    if (view_params[3].w > 0.5) {
++    \\        uv = 0.5 + (ray.xy / -ray.z) * screen.xy * vec2(0.5, -0.5);
++    \\    } else {
++    \\        vec2 hit = origin.xy + ray.xy * ((-screen.z - origin.z) / ray.z);
++    \\        uv = hit / vec2(screen.x, -screen.y) + 0.5;
++    \\    }
+     \\    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))))
+     \\        color = vec4(texture(game_image, uv).rgb, 1.0);
+     \\}
+@@ -891,7 +1033,9 @@ fn copySource(eye: Eye) bool {
+     return true;
+ }
+ 
+-fn renderView(sc: *const Swapchain, view: View, eye: Eye) bool {
++const ImmersiveSource = struct { head: Quaternion, projection: [2]f32 };
++
++fn renderView(sc: *const Swapchain, view: View, eye: Eye, source: ?ImmersiveSource) bool {
+     var index: u32 = 0;
+     if (!check(x.xrAcquireSwapchainImage(sc.handle, &.{ .type = TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }, &index), "xrAcquireSwapchainImage")) return false;
+     // A timeout does not make the image writable. Retry the same wait.
+@@ -907,15 +1051,18 @@ fn renderView(sc: *const Swapchain, view: View, eye: Eye) bool {
+     const complete = gl.glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == 0x8CD5;
+     if (complete) {
+         const fov = view.fov;
+-        const q = view.pose.orientation;
+-        const pos = view.pose.position;
++        const q = if (source) |game| game.head.inverse().mul(view.pose.orientation) else view.pose.orientation;
++        const pos = if (source == null) view.pose.position else Vector3{};
+         const height = g_screen_width * @as(f32, @floatFromInt(eye.height)) / @as(f32, @floatFromInt(eye.width));
+-        const params = [16]f32{
++        var params = [16]f32{
+             @tan(fov.angleLeft), @tan(fov.angleRight), @tan(fov.angleDown), @tan(fov.angleUp),
+             q.x,                 q.y,                  q.z,                 q.w,
+             pos.x,               pos.y,                pos.z,               0,
+             g_screen_width,      height,               g_screen_distance,   0,
+         };
++        if (source) |game| {
++            params[12..16].* = .{ game.projection[0], game.projection[1], 1, 1 };
++        }
+         gl.glViewport(0, 0, @intCast(sc.width), @intCast(sc.height));
+         gl.glUniform4fv(g_view_uniform, 4, &params);
+         gl.glDrawArrays(0x0004, 0, 3); // GL_TRIANGLES
+@@ -932,6 +1079,7 @@ pub const Eye = struct { fbo: host.GLuint, width: u32, height: u32 };
+ /// per eye. Waits for the headset's next frame, which paces the game to the
+ /// display. Leaves GL_DRAW_FRAMEBUFFER bound to 0 after rendering.
+ pub fn present(left: Eye, right: Eye) void {
++    defer g_source_head = null;
+     // OpenXR PRIMARY_STEREO views are ordered left, then right.
+     const eyes = [2]Eye{ left, right };
+     const stereo = left.fbo != right.fbo;
+@@ -972,6 +1120,12 @@ pub fn present(left: Eye, right: Eye) void {
+     const valid_views = fs.shouldRender != 0 and
+         check(x.xrLocateViews(g_session, &.{ .displayTime = fs.predictedDisplayTime, .space = g_space }, &vs, views.len, &count, &views), "xrLocateViews") and
+         count == views.len and vs.viewStateFlags & VIEW_STATE_POSE_VALID_BITS == VIEW_STATE_POSE_VALID_BITS;
++    const source: ?ImmersiveSource = if (g_immersive) blk: {
++        const head = g_source_head orelse break :blk null;
++        const lens = g_headset_lens orelse break :blk null;
++        const projection = g_game_projection orelse [2]f32{ lens.focal_distance / 256, lens.focal_distance / 224 };
++        break :blk .{ .head = head, .projection = projection };
++    } else null;
+     const t2 = nowNs();
+     g_stats.locate += t2 - t1;
+     g_stats.w = eyes[0].width;
+@@ -986,7 +1140,7 @@ pub fn present(left: Eye, right: Eye) void {
+         defer endProjection();
+         rendered = true;
+         for (&g_swapchains, views, &proj_views, eyes, 0..) |*sc, view, *pv, eye, i| {
+-            if (((i == 0 or stereo) and !copySource(eye)) or !renderView(sc, view, eye)) {
++            if (((i == 0 or stereo) and !copySource(eye)) or !renderView(sc, view, eye, source)) {
+                 rendered = false;
+                 break;
+             }
+@@ -1009,6 +1163,12 @@ pub fn present(left: Eye, right: Eye) void {
+     if (check(x.xrEndFrame(g_session, &end), "xrEndFrame") and rendered) {
+         g_frames += 1;
+         if (g_frames == 1) std.debug.print("[WINS:XR] first projection frame submitted\n", .{});
++        if (source) |game| {
++            if (!g_logged_immersive) {
++                g_logged_immersive = true;
++                std.debug.print("[WINS:XR] immersive projection {d}x{d}; game projection scale {d:.3}x{d:.3}\n", .{ eyes[0].width, eyes[0].height, game.projection[0], game.projection[1] });
++            }
++        }
+         if (stereo and !g_logged_stereo) {
+             g_logged_stereo = true;
+             std.debug.print("[WINS:XR] first stereo projection frame submitted\n", .{});
+@@ -1027,5 +1187,6 @@ pub fn shutdown() void {
+         if (g_state == .running) _ = x.xrRequestExitSession(g_session);
+         teardown();
+     }
++    destroyInstance();
+     g_state = .off;
+ }

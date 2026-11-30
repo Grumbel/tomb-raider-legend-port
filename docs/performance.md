@@ -50,6 +50,8 @@ menus. Check the captures.
 | Bolivia, buffer objects | RX 6700, offscreen | ~1,600 | 69 | Quiet machine, old profiler. 14 ms frame: 8 ms draw jobs (1.5 ms in GL draw calls, 2.3 ms attributes and uploads), 1.9 ms draw handoff |
 | Bolivia, cache forced off | RX 6700, offscreen | ~1,590 | ~130 | TSC profiler. 7.4 ms frame: 3.9 ms draw jobs, 1.4 ms draw handoff |
 | Bolivia, state cache | RX 6700, offscreen | ~1,590 | ~134 | TSC profiler, run right after the previous row. 7.4 ms frame: 3.4 ms draw jobs (1.5 ms attributes and uploads, 0.7 ms GL draw calls), 1.7 ms draw handoff |
+| Plane flashback, one dirty interval | RX 6700, offscreen | ~500 | 6–10 | 100–150 ms attributes and uploads: 108 MiB uploaded per frame in ~1,500 calls |
+| Plane flashback, dirty chunks | RX 6700, offscreen | ~340 | ~475 | 2.1 ms frame, 0.12 ms attributes and uploads: 266 KiB uploaded per frame in 42 calls |
 | Menu, before the affinity fix | RX 6700 | 2,457 | 2.8 | 0.26 ms presenting; most time unattributed |
 | Menu, after the affinity fix | llvmpipe | ~2,460 | 6 | 8 ms handoff, 99 ms copies |
 
@@ -61,10 +63,20 @@ In the first Bolivia sample the GL draw calls alone took 7.5 µs each.
 Every draw passed its vertices and indices as client-side arrays, so
 the driver copied them on every call. `native/wins-d3d9-buffer-objects.patch`
 mirrors each vertex and index buffer in a GL buffer object. `Lock`
-records the written byte range, and a draw uploads only the dirty
+marks the written bytes dirty, and a draw uploads only the dirty
 bytes it reads. Many locks cover the whole buffer while the game writes
 a few vertices, so uploading the whole range made the intro 20 times
 slower. A `D3DLOCK_DISCARD` lock orphans the GL buffer.
+
+At first the dirty bytes were one interval. A draw could shrink it
+only from either end, so a draw that read a slice from its middle
+uploaded that slice again on every draw until the next `Lock`. In the
+plane flashback (the autosave after the opening) that came to 108 MiB a
+frame, and the game ran at 6–10 FPS on the desktop as well as in the
+headset. `native/wins-d3d9-dirty-chunks.patch` tracks dirty bytes in
+1 KiB chunks with one bit each, so every written chunk is uploaded once.
+The profiler's `cache:` line reports the upload volume per frame; if it
+is far above what the game can plausibly write, suspect this again.
 `Draw*PrimitiveUP` still draws from client memory.
 
 The draw handoff varies with machine load. On a busy desktop (load

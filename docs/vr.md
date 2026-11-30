@@ -144,6 +144,12 @@ frame, as described in stage 2 below.
 4. **Controllers.** Map OpenXR controller input to the XInput device
    that WINS already emulates.
 
+Gameplay in the headset first ran below 1 FPS while the menu ran at
+75 FPS. The same save ran at 6–10 FPS on the desktop: draws re-uploaded
+108 MiB of vertex data per frame (see
+[performance.md](performance.md)). With that fixed it runs at ~475 FPS
+headless; the headset still needs a new test.
+
 Frame rate is the main risk. Busy menu scenes with about 2,400 draws per
 frame ran at 6 FPS (see [native-startup.md](native-startup.md)). VR needs
 a steady 72–90 FPS for two eyes, so draw submission must get much

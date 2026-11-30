@@ -37,6 +37,7 @@ lists the frames as `capture:` lines.
 ```sh
 nix run . -- --vr                      # stereo virtual screen
 WINS_STEREO=0 nix run . -- --vr        # mono virtual screen
+nix run . -- --vr-head-tracking --fov 85
 ```
 
 Start SteamVR (with ALVR) first. The game appears on a flat virtual
@@ -44,6 +45,16 @@ screen 3 m wide, 2.5 m in front of where the headset was when the session
 started. Each headset eye gets its own game image. The desktop mirror
 shows the images side by side, and `WINS_STEREO=cross` swaps their order
 in the mirror. Both images come from the same game frame.
+
+Use `--vr-head-tracking` to steer the game camera with headset yaw,
+pitch and roll. The first valid headset pose sets the neutral orientation.
+The game still appears on a virtual screen, and movement inputs still
+control its third-person camera. Leaning changes your view of the
+virtual screen. Game-camera translation is a separate step.
+
+`--fov` sets Legend's reference horizontal camera FOV in degrees
+(35–120) and also works on the desktop. Without it, Legend uses its
+authored camera settings. The headset's optical FOV comes from OpenXR.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -130,10 +141,9 @@ render targets.
 2. **Stereo from one game frame.** Both eyes render from the same
    guest state. Game-camera separation still uses the fixed stereo
    settings above.
-3. **Head tracking.** Apply the head pose to the game camera. The menu
-   hook already locates the camera (`CAMERA_GetCamera`, `wcTransform`,
-   `projDistance`). Rotating the view in the translator only would
-   leave the game culling geometry for the old view direction.
+3. **Head tracking.** The opt-in game camera uses headset rotation
+   before Legend builds its culling frustum. Positional tracking in
+   game space and immersive projection are future work.
 4. **Controllers.** Map OpenXR controller input to the XInput device
    that WINS already emulates.
 

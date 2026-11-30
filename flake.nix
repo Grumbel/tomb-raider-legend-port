@@ -73,6 +73,7 @@
           git apply ${./native/wins-openxr-projection.patch}
           git apply ${./native/wins-openxr-stereo.patch}
           git apply ${./native/wins-stereo-same-frame.patch}
+          git apply ${./native/wins-tr7-vr-camera.patch}
           runHook postPatch
         '';
 
@@ -154,6 +155,10 @@
                                           Height: 480-4096.
             --vr                         Show a stereo virtual screen in an OpenXR
                                           headset. Set WINS_STEREO=0 for mono.
+            --vr-head-tracking           Enable VR and steer the game camera
+                                          with headset rotation.
+            --fov DEGREES                Override the game camera's reference
+                                          horizontal FOV (35-120 degrees).
             --menu-hook PATH             Load an experimental WINS build of
                                           TR7-Menu-Hook.asi. Disabled by default.
                                           Press F8 to toggle menu focus.
@@ -192,10 +197,22 @@
                 export WINS_FULLSCREEN=1
                 shift
                 ;;
-              --vr)
+              --vr|--vr-head-tracking)
+                if [[ "$1" == --vr-head-tracking ]]; then
+                  export WINS_XR_HEAD_TRACKING=1
+                fi
                 export WINS_XR=1
                 export WINS_STEREO="''${WINS_STEREO-parallel}"
                 shift
+                ;;
+              --fov)
+                if (( $# < 2 )) || [[ ! "$2" =~ ^[1-9][0-9]{1,2}$ ]] ||
+                    (( $2 < 35 || $2 > 120 )); then
+                  printf 'Expected a FOV of 35-120 degrees.\n%s\n' "$usage" >&2
+                  exit 2
+                fi
+                export WINS_TR7_FOV="$2"
+                shift 2
                 ;;
               --resolution)
                 if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then

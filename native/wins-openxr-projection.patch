@@ -1,0 +1,679 @@
+diff --git a/native/wins_d3d9_gl.zig b/native/wins_d3d9_gl.zig
+index 287cf13..b8a6c9f 100644
+--- a/native/wins_d3d9_gl.zig
++++ b/native/wins_d3d9_gl.zig
+@@ -1000,25 +1000,6 @@ pub fn clear(dev: *Device, count: u32, rects: ?*const d3d.D3DRECT, flags: u32, c
+ 
+ // ---- programs ---------------------------------------------------------------
+ 
+-fn compile(kind: host.GLenum, source: [:0]const u8, what: []const u8) host.GLuint {
+-    const gl = &host.gl;
+-    const sh = gl.glCreateShader(kind);
+-    const ptr: [*:0]const u8 = source.ptr;
+-    gl.glShaderSource(sh, 1, &ptr, null);
+-    gl.glCompileShader(sh);
+-    var ok: host.GLint = 0;
+-    gl.glGetShaderiv(sh, 0x8B81, &ok); // COMPILE_STATUS
+-    if (ok == 0) {
+-        var log: [1024]u8 = undefined;
+-        var n: host.GLsizei = 0;
+-        gl.glGetShaderInfoLog(sh, log.len, &n, &log);
+-        std.debug.print("[WINS:D3D9:GL] translated {s} shader does not compile:\n{s}\n--- source ---\n{s}\n", .{ what, log[0..@intCast(@max(0, n))], source });
+-        gl.glDeleteShader(sh);
+-        return 0;
+-    }
+-    return sh;
+-}
+-
+ fn buildProgram(vs: *const d3d.WinsShader9, ps: *const d3d.WinsShader9) Program {
+     const gl = &host.gl;
+     var p: Program = .{
+@@ -1044,9 +1025,9 @@ fn buildProgram(vs: *const d3d.WinsShader9, ps: *const d3d.WinsShader9) Program
+     };
+     defer tv.deinit(alloc);
+     if (tp.is_pixel == false or tv.is_pixel == true) return p;
+-    const gv = compile(0x8B31, tv.glsl, "vertex");
++    const gv = host.compileShader(0x8B31, tv.glsl, "translated vertex");
+     if (gv == 0) return p;
+-    const gp = compile(0x8B30, tp.glsl, "pixel");
++    const gp = host.compileShader(0x8B30, tp.glsl, "translated pixel");
+     if (gp == 0) return p;
+     const prog = gl.glCreateProgram();
+     gl.glAttachShader(prog, gv);
+@@ -2141,9 +2122,9 @@ fn buildFixed(k: FixedKey, vs: ?*const d3d.WinsShader9) Program {
+     vsb.append(alloc, 0) catch return p;
+     psb.append(alloc, 0) catch return p;
+     const vertex_source = if (translated) |value| value.glsl else vsb.items[0 .. vsb.items.len - 1 :0];
+-    const gv = compile(0x8B31, vertex_source, "mixed/fixed vertex");
++    const gv = host.compileShader(0x8B31, vertex_source, "mixed/fixed vertex");
+     if (gv == 0) return p;
+-    const gp = compile(0x8B30, psb.items[0 .. psb.items.len - 1 :0], "fixed-function pixel");
++    const gp = host.compileShader(0x8B30, psb.items[0 .. psb.items.len - 1 :0], "fixed-function pixel");
+     if (gp == 0) return p;
+     const prog = gl.glCreateProgram();
+     gl.glAttachShader(prog, gv);
+diff --git a/native/wins_gl.zig b/native/wins_gl.zig
+index d28cab5..d3836bc 100644
+--- a/native/wins_gl.zig
++++ b/native/wins_gl.zig
+@@ -114,6 +114,7 @@ pub const Gl = struct {
+     glGetShaderiv: *const fn (GLuint, GLenum, *GLint) callconv(.c) void,
+     glGetShaderInfoLog: *const fn (GLuint, GLsizei, ?*GLsizei, [*]u8) callconv(.c) void,
+     glDeleteShader: *const fn (GLuint) callconv(.c) void,
++    glDeleteProgram: *const fn (GLuint) callconv(.c) void,
+     glCreateProgram: *const fn () callconv(.c) GLuint,
+     glAttachShader: *const fn (GLuint, GLuint) callconv(.c) void,
+     glBindAttribLocation: *const fn (GLuint, GLuint, [*:0]const u8) callconv(.c) void,
+@@ -140,10 +141,14 @@ pub const Gl = struct {
+     glDisableVertexAttribArray: *const fn (GLuint) callconv(.c) void,
+     glVertexAttribPointer: *const fn (GLuint, GLint, GLenum, u8, GLsizei, ?*const anyopaque) callconv(.c) void,
+     glVertexAttrib4f: *const fn (GLuint, f32, f32, f32, f32) callconv(.c) void,
++    glGenVertexArrays: *const fn (GLsizei, *GLuint) callconv(.c) void,
++    glDeleteVertexArrays: *const fn (GLsizei, *const GLuint) callconv(.c) void,
++    glBindVertexArray: *const fn (GLuint) callconv(.c) void,
+     glDrawArrays: *const fn (GLenum, GLint, GLsizei) callconv(.c) void,
+     glDrawElements: *const fn (GLenum, GLsizei, GLenum, ?*const anyopaque) callconv(.c) void,
+     glDrawRangeElements: *const fn (GLenum, GLuint, GLuint, GLsizei, GLenum, ?*const anyopaque) callconv(.c) void,
+ 
++    glDeleteFramebuffers: *const fn (GLsizei, *const GLuint) callconv(.c) void,
+     glGenFramebuffers: *const fn (GLsizei, *GLuint) callconv(.c) void,
+     glBindFramebuffer: *const fn (GLenum, GLuint) callconv(.c) void,
+     glFramebufferTexture2D: *const fn (GLenum, GLenum, GLenum, GLuint, GLint) callconv(.c) void,
+@@ -184,6 +189,24 @@ fn loadGl() bool {
+     return true;
+ }
+ 
++pub fn compileShader(kind: GLenum, source: [:0]const u8, what: []const u8) GLuint {
++    const sh = gl.glCreateShader(kind);
++    const ptr: [*:0]const u8 = source.ptr;
++    gl.glShaderSource(sh, 1, &ptr, null);
++    gl.glCompileShader(sh);
++    var ok: GLint = 0;
++    gl.glGetShaderiv(sh, 0x8B81, &ok); // COMPILE_STATUS
++    if (ok == 0) {
++        var log: [1024]u8 = undefined;
++        var n: GLsizei = 0;
++        gl.glGetShaderInfoLog(sh, log.len, &n, &log);
++        std.debug.print("[WINS:GL] {s} shader does not compile:\n{s}\n--- source ---\n{s}\n", .{ what, log[0..@intCast(@max(0, n))], source });
++        gl.glDeleteShader(sh);
++        return 0;
++    }
++    return sh;
++}
++
+ // ---- job hand-off -----------------------------------------------------------
+ 
+ pub const JobFn = *const fn (ctx: ?*anyopaque) void;
+diff --git a/native/wins_xr.zig b/native/wins_xr.zig
+index 2c8a87a..7bc22b8 100644
+--- a/native/wins_xr.zig
++++ b/native/wins_xr.zig
+@@ -1,8 +1,5 @@
+ // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+-//! WINS_XR: show the presented image in an OpenXR headset, as a quad layer
+-//! (a virtual screen) in front of the viewer. Under WINS_STEREO each eye's
+-//! image goes to its own quad layer, visible to that eye only.
+-//!
++//! WINS_XR: render the presented image on a virtual screen in the headset.
+ //! Everything here runs on the render thread with the window's GLX context
+ //! current. The loader (libopenxr_loader.so.1) is opened at run time, so
+ //! builds without VR need neither the loader nor a runtime. winrun32 is a
+@@ -47,12 +44,12 @@ const TYPE_VIEW_STATE: i32 = 11;
+ const TYPE_FRAME_END_INFO: i32 = 12;
+ const TYPE_COMPOSITION_LAYER_PROJECTION: i32 = 35;
+ const TYPE_COMPOSITION_LAYER_PROJECTION_VIEW: i32 = 48;
+-const VIEW_STATE_ORIENTATION_VALID_BIT: u64 = 0x1;
++const TIMEOUT_EXPIRED: Result = 1;
++const VIEW_STATE_POSE_VALID_BITS: u64 = 0x3; // orientation and position
+ const TYPE_EVENT_DATA_BUFFER: i32 = 16;
+ const TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING: i32 = 17;
+ const TYPE_EVENT_DATA_SESSION_STATE_CHANGED: i32 = 18;
+ const TYPE_FRAME_WAIT_INFO: i32 = 33;
+-const TYPE_COMPOSITION_LAYER_QUAD: i32 = 36;
+ const TYPE_REFERENCE_SPACE_CREATE_INFO: i32 = 37;
+ const TYPE_FRAME_STATE: i32 = 44;
+ const TYPE_FRAME_BEGIN_INFO: i32 = 46;
+@@ -72,11 +69,7 @@ const FORM_FACTOR_HEAD_MOUNTED_DISPLAY: i32 = 1;
+ const VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO: i32 = 2;
+ const ENVIRONMENT_BLEND_MODE_OPAQUE: i32 = 1;
+ const REFERENCE_SPACE_TYPE_LOCAL: i32 = 2;
+-const EYE_VISIBILITY_BOTH: i32 = 0;
+-const EYE_VISIBILITY_LEFT: i32 = 1;
+-const EYE_VISIBILITY_RIGHT: i32 = 2;
+ const SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT: u64 = 0x01;
+-const SWAPCHAIN_USAGE_TRANSFER_DST_BIT: u64 = 0x10;
+ const INFINITE_DURATION: i64 = 0x7fffffffffffffff;
+ const EVENT_UNAVAILABLE: Result = 4;
+ 
+@@ -174,15 +167,15 @@ const FrameState = extern struct {
+ };
+ const Rect2Di = extern struct { x: i32, y: i32, width: i32, height: i32 };
+ const SwapchainSubImage = extern struct { swapchain: Handle, imageRect: Rect2Di, imageArrayIndex: u32 = 0 };
+-const CompositionLayerQuad = extern struct {
+-    type: i32 = TYPE_COMPOSITION_LAYER_QUAD,
+-    next: ?*const anyopaque = null,
+-    layerFlags: u64 = 0,
+-    space: Handle,
+-    eyeVisibility: i32,
+-    subImage: SwapchainSubImage,
+-    pose: Pose,
+-    size: [2]f32,
++const ViewConfigurationView = extern struct {
++    type: i32 = 41, // XR_TYPE_VIEW_CONFIGURATION_VIEW
++    next: ?*anyopaque = null,
++    recommendedImageRectWidth: u32 = 0,
++    maxImageRectWidth: u32 = 0,
++    recommendedImageRectHeight: u32 = 0,
++    maxImageRectHeight: u32 = 0,
++    recommendedSwapchainSampleCount: u32 = 0,
++    maxSwapchainSampleCount: u32 = 0,
+ };
+ const Fov = extern struct { angleLeft: f32 = 0, angleRight: f32 = 0, angleUp: f32 = 0, angleDown: f32 = 0 };
+ const ViewLocateInfo = extern struct {
+@@ -254,8 +247,6 @@ comptime {
+     std.debug.assert(@offsetOf(InstanceCreateInfo, "applicationInfo") == 16);
+     std.debug.assert(@offsetOf(SessionCreateInfo, "systemId") == 16);
+     std.debug.assert(@offsetOf(SwapchainCreateInfo, "format") == 24);
+-    std.debug.assert(@offsetOf(CompositionLayerQuad, "space") == 16);
+-    std.debug.assert(@offsetOf(CompositionLayerQuad, "subImage") == 28);
+     std.debug.assert(@offsetOf(EventDataSessionStateChanged, "state") == 16);
+     std.debug.assert(@offsetOf(InstanceProperties, "runtimeName") == 16);
+     std.debug.assert(@sizeOf(SystemProperties) == 296);
+@@ -291,6 +282,7 @@ const Fns = struct {
+     xrWaitFrame: *const fn (Handle, *const InfoHeader, *FrameState) callconv(.c) Result,
+     xrBeginFrame: *const fn (Handle, *const InfoHeader) callconv(.c) Result,
+     xrEndFrame: *const fn (Handle, *const FrameEndInfo) callconv(.c) Result,
++    xrEnumerateViewConfigurationViews: *const fn (Handle, u64, i32, u32, *u32, [*]ViewConfigurationView) callconv(.c) Result,
+     xrLocateViews: *const fn (Handle, *const ViewLocateInfo, *ViewState, u32, *u32, [*]View) callconv(.c) Result,
+ };
+ const GetInstanceProcAddr = *const fn (Handle, [*:0]const u8, *?*const anyopaque) callconv(.c) Result;
+@@ -319,16 +311,47 @@ var g_session: Handle = 0;
+ var g_space: Handle = 0;
+ var g_system: u64 = 0;
+ var g_format: i64 = 0;
+-var g_swapchain: Handle = 0;
+-var g_images: [8]SwapchainImageOpenGL = @splat(.{});
+-var g_image_count: u32 = 0;
+-var g_sc_w: u32 = 0;
+-var g_sc_h: u32 = 0;
+-var g_fbo: host.GLuint = 0;
+-/// A small dark image for the projection layer behind the screen.
+-var g_bg_swapchain: Handle = 0;
+-/// WINS_XR_BACKGROUND=0 leaves the projection layer out.
+-var g_background: bool = true;
++const Swapchain = struct {
++    handle: Handle = 0,
++    images: []SwapchainImageOpenGL = &.{},
++    width: u32 = 0,
++    height: u32 = 0,
++
++    fn create(sc: *Swapchain, view: ViewConfigurationView) bool {
++        sc.width = view.recommendedImageRectWidth;
++        sc.height = view.recommendedImageRectHeight;
++        const info: SwapchainCreateInfo = .{
++            .usageFlags = SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT,
++            .format = g_format,
++            .width = sc.width,
++            .height = sc.height,
++        };
++        if (!check(x.xrCreateSwapchain(g_session, &info, &sc.handle), "xrCreateSwapchain")) return false;
++        var count: u32 = 0;
++        if (!check(x.xrEnumerateSwapchainImages(sc.handle, 0, &count, null), "xrEnumerateSwapchainImages")) return false;
++        sc.images = std.heap.page_allocator.alloc(SwapchainImageOpenGL, count) catch return false;
++        @memset(sc.images, .{});
++        return check(x.xrEnumerateSwapchainImages(sc.handle, count, &count, sc.images.ptr), "xrEnumerateSwapchainImages");
++    }
++
++    fn destroy(sc: *Swapchain) void {
++        if (sc.handle != 0) _ = x.xrDestroySwapchain(sc.handle);
++        std.heap.page_allocator.free(sc.images);
++        sc.* = .{};
++    }
++};
++var g_swapchains: [2]Swapchain = @splat(.{});
++
++const GL_DRAW_FRAMEBUFFER = 0x8CA9;
++const GL_READ_FRAMEBUFFER = 0x8CA8;
++const GL_COLOR_ATTACHMENT0 = 0x8CE0;
++const GL_TEXTURE_2D = 0x0DE1;
++var g_fbo: [2]host.GLuint = @splat(0);
++var g_source_texture: host.GLuint = 0;
++var g_source_size: [2]u32 = .{ 0, 0 };
++var g_vao: host.GLuint = 0;
++var g_program: host.GLuint = 0;
++var g_view_uniform: host.GLint = -1;
+ /// Time the window swap took, for the stats.
+ pub fn noteSwap(ns: u64) void {
+     g_stats.swap += ns;
+@@ -346,7 +369,6 @@ const Stats = struct {
+     frames: u32 = 0,
+     no_render: u32 = 0,
+     no_proj: u32 = 0,
+-    recreated: u32 = 0,
+     between_max: u64 = 0,
+     wait: u64 = 0,
+     locate: u64 = 0,
+@@ -368,11 +390,12 @@ fn printStats(now: u64) void {
+     const quiet = if (getenv("WINS_XR_STATS")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
+     if (s.frames != 0 and !quiet) {
+         const n: u64 = s.frames;
+-        std.debug.print("[WINS:XR] {d} frames/s, {d}x{d}; ms per frame: wait {d:.1}, locate {d:.1}, copy {d:.1}, end {d:.1}, all {d:.1} (max {d:.1}); window swap {d:.1} (max {d:.1}); max gap between presents {d:.1}; not rendered {d}, no background {d}, swapchains made {d}\n", .{
+-            s.frames,                                             s.w,                                           s.h,
+-            ms(s.wait / n),                                       ms(s.locate / n),                              ms(s.acquire / n),                             ms(s.end / n),
+-            ms(s.total / n),                                      ms(s.total_max),                               ms(s.swap / n), ms(s.swap_max), ms(s.between_max),
+-            s.no_render,                                          s.no_proj,                                     s.recreated,
++        std.debug.print("[WINS:XR] {d} frames/s, {d}x{d}; ms per frame: wait {d:.1}, locate {d:.1}, copy {d:.1}, end {d:.1}, all {d:.1} (max {d:.1}); window swap {d:.1} (max {d:.1}); max gap between presents {d:.1}; not rendered {d}, no projection {d}\n", .{
++            s.frames,       s.w,              s.h,
++            ms(s.wait / n), ms(s.locate / n), ms(s.acquire / n),
++            ms(s.end / n),  ms(s.total / n),  ms(s.total_max),
++            ms(s.swap / n), ms(s.swap_max),   ms(s.between_max),
++            s.no_render,    s.no_proj,
+         });
+     }
+     const last = s.last_present;
+@@ -535,8 +558,8 @@ fn setup() bool {
+     var formats: [64]i64 = undefined;
+     var count: u32 = 0;
+     if (!check(x.xrEnumerateSwapchainFormats(g_session, formats.len, &count, &formats), "xrEnumerateSwapchainFormats")) return false;
+-    // The game's image holds sRGB-encoded values, and a blit copies them
+-    // unchanged: an sRGB swapchain tells the compositor how to read them.
++    // The game stores sRGB-encoded values. The projection shader copies
++    // those values, and the sRGB swapchain describes them to the compositor.
+     for ([_]i64{ 0x8C43, 0x8058 }) |want| { // GL_SRGB8_ALPHA8, GL_RGBA8
+         for (formats[0..@min(count, formats.len)]) |f| {
+             if (f == want) {
+@@ -550,26 +573,40 @@ fn setup() bool {
+         std.debug.print("[WINS:XR] the runtime offers neither GL_SRGB8_ALPHA8 nor GL_RGBA8 swapchains\n", .{});
+         return false;
+     }
+-    if (g_fbo == 0) host.gl.glGenFramebuffers(1, &g_fbo);
++    var configs: [2]ViewConfigurationView = @splat(.{});
++    if (!check(x.xrEnumerateViewConfigurationViews(g_instance, g_system, VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, configs.len, &count, &configs), "xrEnumerateViewConfigurationViews") or count != configs.len) return false;
++    for (&g_swapchains, configs) |*sc, config| {
++        if (!sc.create(config)) return false;
++        std.debug.print("[WINS:XR] projection swapchain {d}x{d}, {d} images\n", .{ sc.width, sc.height, sc.images.len });
++    }
++    if (!setupProjection()) return false;
+     g_screen_width = envFloat("WINS_XR_SCREEN_WIDTH", g_screen_width);
+     g_screen_distance = envFloat("WINS_XR_SCREEN_DISTANCE", g_screen_distance);
+-    if (getenv("WINS_XR_BACKGROUND")) |v| g_background = !std.mem.eql(u8, std.mem.span(v), "0");
+     std.debug.print("[WINS:XR] session created (OpenGL {d}.{d} to {d}.{d}, format 0x{x}); screen {d} m wide at {d} m\n", .{
+-        req.minApiVersionSupported >> 48,        (req.minApiVersionSupported >> 32) & 0xffff,
+-        req.maxApiVersionSupported >> 48,        (req.maxApiVersionSupported >> 32) & 0xffff,
+-        g_format,                                g_screen_width,
++        req.minApiVersionSupported >> 48, (req.minApiVersionSupported >> 32) & 0xffff,
++        req.maxApiVersionSupported >> 48, (req.maxApiVersionSupported >> 32) & 0xffff,
++        g_format,                         g_screen_width,
+         g_screen_distance,
+     });
+     return true;
+ }
+ 
+ fn teardown() void {
+-    if (g_bg_swapchain != 0) _ = x.xrDestroySwapchain(g_bg_swapchain);
+-    g_bg_swapchain = 0;
+-    if (g_swapchain != 0) _ = x.xrDestroySwapchain(g_swapchain);
++    const gl = &host.gl;
++    // Finish drawing to the runtime-owned images before destroying them.
++    if (g_fbo[1] != 0) gl.glFinish();
++    gl.glDeleteFramebuffers(g_fbo.len, &g_fbo[0]);
++    gl.glDeleteVertexArrays(1, &g_vao);
++    gl.glDeleteTextures(1, &g_source_texture);
++    if (g_program != 0) gl.glDeleteProgram(g_program);
++    g_fbo = @splat(0);
++    g_vao = 0;
++    g_source_texture = 0;
++    g_source_size = .{ 0, 0 };
++    g_program = 0;
++    for (&g_swapchains) |*sc| sc.destroy();
+     if (g_session != 0) _ = x.xrDestroySession(g_session);
+     if (g_instance != 0) _ = x.xrDestroyInstance(g_instance);
+-    g_swapchain = 0;
+     g_session = 0;
+     g_instance = 0;
+ }
+@@ -612,77 +649,166 @@ fn pollEvents() void {
+     }
+ }
+ 
+-fn ensureSwapchain(w: u32, h: u32) bool {
+-    if (g_swapchain != 0 and g_sc_w == w and g_sc_h == h) return true;
+-    if (g_swapchain != 0) _ = x.xrDestroySwapchain(g_swapchain);
+-    g_swapchain = 0;
+-    const info: SwapchainCreateInfo = .{
+-        .usageFlags = SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | SWAPCHAIN_USAGE_TRANSFER_DST_BIT,
+-        .format = g_format,
+-        .width = w,
+-        .height = h,
+-    };
+-    if (!check(x.xrCreateSwapchain(g_session, &info, &g_swapchain), "xrCreateSwapchain")) return false;
+-    g_images = @splat(.{});
+-    if (!check(x.xrEnumerateSwapchainImages(g_swapchain, g_images.len, &g_image_count, &g_images), "xrEnumerateSwapchainImages")) {
+-        _ = x.xrDestroySwapchain(g_swapchain);
+-        g_swapchain = 0;
++const projection_vertex =
++    \\#version 130
++    \\out vec2 screen_uv;
++    \\void main() {
++    \\    screen_uv = vec2((gl_VertexID == 1) ? 2.0 : 0.0,
++    \\                     (gl_VertexID == 2) ? 2.0 : 0.0);
++    \\    gl_Position = vec4(screen_uv * 2.0 - 1.0, 0.0, 1.0);
++    \\}
++;
++
++const projection_fragment =
++    \\#version 130
++    \\uniform sampler2D game_image;
++    \\uniform vec4 view_params[4];
++    \\in vec2 screen_uv;
++    \\out vec4 color;
++    \\void main() {
++    \\    vec4 fov = view_params[0];
++    \\    vec4 orientation = view_params[1];
++    \\    vec3 origin = view_params[2].xyz;
++    \\    vec3 screen = view_params[3].xyz;
++    \\    // Rotate the ray through the eye's asymmetric frustum into LOCAL space.
++    \\    vec3 ray = vec3(mix(fov.xz, fov.yw, screen_uv), -1.0);
++    \\    vec3 turn = 2.0 * cross(orientation.xyz, ray);
++    \\    ray += orientation.w * turn + cross(orientation.xyz, turn);
++    \\    color = vec4(0.01, 0.01, 0.012, 1.0);
++    \\    if (ray.z >= 0.0 || origin.z <= -screen.z)
++    \\        return;
++    \\    vec2 hit = origin.xy + ray.xy * ((-screen.z - origin.z) / ray.z);
++    \\    // D3D9 row zero is the top of the game image.
++    \\    vec2 uv = hit / vec2(screen.x, -screen.y) + 0.5;
++    \\    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))))
++    \\        color = vec4(texture(game_image, uv).rgb, 1.0);
++    \\}
++;
++
++fn setupProjection() bool {
++    const gl = &host.gl;
++    const vertex = host.compileShader(0x8B31, projection_vertex, "OpenXR projection vertex");
++    if (vertex == 0) return false;
++    defer gl.glDeleteShader(vertex);
++    const fragment = host.compileShader(0x8B30, projection_fragment, "OpenXR projection fragment");
++    if (fragment == 0) return false;
++    defer gl.glDeleteShader(fragment);
++    g_program = gl.glCreateProgram();
++    gl.glAttachShader(g_program, vertex);
++    gl.glAttachShader(g_program, fragment);
++    gl.glLinkProgram(g_program);
++    var linked: host.GLint = 0;
++    gl.glGetProgramiv(g_program, 0x8B82, &linked); // GL_LINK_STATUS
++    if (linked == 0) {
++        var log: [1024]u8 = undefined;
++        var len: host.GLsizei = 0;
++        gl.glGetProgramInfoLog(g_program, log.len, &len, &log);
++        std.debug.print("[WINS:XR] projection program failed to link: {s}\n", .{log[0..@intCast(len)]});
+         return false;
+     }
+-    g_sc_w = w;
+-    g_sc_h = h;
+-    g_stats.recreated += 1;
+-    std.debug.print("[WINS:XR] swapchain {d}x{d}, {d} images\n", .{ w, h, g_image_count });
++    // The only sampler has its default value of texture unit zero.
++    g_view_uniform = gl.glGetUniformLocation(g_program, "view_params[0]");
++    gl.glGenFramebuffers(g_fbo.len, &g_fbo[0]);
++    gl.glGenVertexArrays(1, &g_vao);
++    gl.glGenTextures(1, &g_source_texture);
+     return true;
+ }
+ 
+-const BG_SIZE = 16;
+-
+-/// SteamVR shows the app's layers only behind its dashboard unless the app
+-/// also submits a projection layer: with quads alone the view goes black once
+-/// the dashboard closes. So the screen floats in front of a dark projection
+-/// layer. Its image never changes, so it is drawn once.
+-fn ensureBackground() bool {
+-    if (g_bg_swapchain != 0) return true;
+-    const info: SwapchainCreateInfo = .{
+-        .usageFlags = SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT,
+-        .format = g_format,
+-        .width = BG_SIZE,
+-        .height = BG_SIZE,
++fn beginProjection() void {
++    const gl = &host.gl;
++    const caps = [_]host.GLenum{
++        0x0B44, // GL_CULL_FACE
++        0x0B71, // GL_DEPTH_TEST
++        0x0B90, // GL_STENCIL_TEST
++        0x0BC0, // GL_ALPHA_TEST
++        0x0BE2, // GL_BLEND
++        0x0C11, // GL_SCISSOR_TEST
++        0x8DB9, // GL_FRAMEBUFFER_SRGB
+     };
+-    if (!check(x.xrCreateSwapchain(g_session, &info, &g_bg_swapchain), "xrCreateSwapchain (background)")) return false;
+-    var images: [8]SwapchainImageOpenGL = @splat(.{});
+-    var count: u32 = 0;
+-    var index: u32 = 0;
+-    const ok = check(x.xrEnumerateSwapchainImages(g_bg_swapchain, images.len, &count, &images), "xrEnumerateSwapchainImages (background)") and
+-        check(x.xrAcquireSwapchainImage(g_bg_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }, &index), "xrAcquireSwapchainImage (background)");
+-    if (!ok) {
+-        _ = x.xrDestroySwapchain(g_bg_swapchain);
+-        g_bg_swapchain = 0;
+-        return false;
++    for (caps) |cap| gl.glDisable(cap);
++    for (0..8) |i| gl.glDisable(0x3000 + @as(host.GLenum, @intCast(i))); // GL_CLIP_DISTANCE0
++    gl.glPolygonMode(0x0408, 0x1B02); // GL_FRONT_AND_BACK, GL_FILL
++    gl.glColorMask(1, 1, 1, 1);
++    gl.glClipControl(0x8CA1, 0x935E); // GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE
++    gl.glUseProgram(g_program);
++    gl.glBindVertexArray(g_vao);
++    gl.glActiveTexture(0x84C0); // GL_TEXTURE0
++    gl.glBindSampler(0, 0);
++    gl.glBindTexture(GL_TEXTURE_2D, g_source_texture);
++}
++
++fn endProjection() void {
++    const gl = &host.gl;
++    gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++    gl.glBindTexture(GL_TEXTURE_2D, 0);
++    gl.glUseProgram(0);
++    gl.glBindVertexArray(0); // D3D9 uses the compatibility context's default VAO.
++    gl.glClipControl(0x8CA2, 0x935F); // D3D9: GL_UPPER_LEFT, GL_ZERO_TO_ONE
++}
++
++fn copySource(eye: Eye) bool {
++    const gl = &host.gl;
++    const w: i32 = @intCast(eye.width);
++    const h: i32 = @intCast(eye.height);
++    if (g_source_size[0] != eye.width or g_source_size[1] != eye.height) {
++        gl.glTexParameteri(GL_TEXTURE_2D, 0x2801, 0x2601); // GL_TEXTURE_MIN_FILTER, GL_LINEAR
++        gl.glTexParameteri(GL_TEXTURE_2D, 0x2800, 0x2601); // GL_TEXTURE_MAG_FILTER, GL_LINEAR
++        gl.glTexParameteri(GL_TEXTURE_2D, 0x2802, 0x812F); // GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE
++        gl.glTexParameteri(GL_TEXTURE_2D, 0x2803, 0x812F); // GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE
++        gl.glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, 0x1908, 0x1401, null); // RGBA8
++        g_source_size = .{ eye.width, eye.height };
+     }
+-    if (check(x.xrWaitSwapchainImage(g_bg_swapchain, &.{ .timeout = INFINITE_DURATION }), "xrWaitSwapchainImage (background)")) {
+-        const gl = &host.gl;
+-        gl.glBindFramebuffer(0x8CA9, g_fbo); // GL_DRAW_FRAMEBUFFER
+-        gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, images[index].image, 0);
+-        gl.glColorMask(1, 1, 1, 1);
+-        gl.glClearColor(0.01, 0.01, 0.012, 1);
+-        gl.glClear(0x4000); // GL_COLOR_BUFFER_BIT
+-        gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, 0, 0);
+-        gl.glBindFramebuffer(0x8CA9, 0);
++    gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fbo[0]);
++    gl.glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_source_texture, 0);
++    if (gl.glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != 0x8CD5) {
++        std.debug.print("[WINS:XR] game image framebuffer is incomplete\n", .{});
++        return false;
+     }
+-    _ = check(x.xrReleaseSwapchainImage(g_bg_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO }), "xrReleaseSwapchainImage (background)");
++    gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, eye.fbo);
++    gl.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, 0x4000, 0x2600); // COLOR, NEAREST
+     return true;
+ }
+ 
++fn renderView(sc: *const Swapchain, view: View, eye: Eye) bool {
++    var index: u32 = 0;
++    if (!check(x.xrAcquireSwapchainImage(sc.handle, &.{ .type = TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }, &index), "xrAcquireSwapchainImage")) return false;
++    // A timeout does not make the image writable. Retry the same wait.
++    while (true) {
++        const result = x.xrWaitSwapchainImage(sc.handle, &.{ .timeout = INFINITE_DURATION });
++        if (result == TIMEOUT_EXPIRED) continue;
++        if (!check(result, "xrWaitSwapchainImage")) return false;
++        break;
++    }
++    const gl = &host.gl;
++    gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fbo[1]);
++    gl.glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sc.images[index].image, 0);
++    const complete = gl.glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == 0x8CD5;
++    if (complete) {
++        const fov = view.fov;
++        const q = view.pose.orientation;
++        const pos = view.pose.position;
++        const height = g_screen_width * @as(f32, @floatFromInt(eye.height)) / @as(f32, @floatFromInt(eye.width));
++        const params = [16]f32{
++            @tan(fov.angleLeft), @tan(fov.angleRight), @tan(fov.angleDown), @tan(fov.angleUp),
++            q.x,                 q.y,                  q.z,                 q.w,
++            pos.x,               pos.y,                pos.z,               0,
++            g_screen_width,      height,               g_screen_distance,   0,
++        };
++        gl.glViewport(0, 0, @intCast(sc.width), @intCast(sc.height));
++        gl.glUniform4fv(g_view_uniform, 4, &params);
++        gl.glDrawArrays(0x0004, 0, 3); // GL_TRIANGLES
++    } else std.debug.print("[WINS:XR] projection framebuffer is incomplete\n", .{});
++    gl.glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
++    return check(x.xrReleaseSwapchainImage(sc.handle, &.{ .type = TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO }), "xrReleaseSwapchainImage") and complete;
++}
++
+ /// One image to show: a framebuffer holding a `width` x `height` picture
+ /// whose row 0 is the top, as the D3D9 renderer keeps it.
+ pub const Eye = struct { fbo: host.GLuint, width: u32, height: u32 };
+ 
+ /// Hand the finished frame to the headset: one image for both eyes, or one
+ /// per eye. Waits for the headset's next frame, which paces the game to the
+-/// display. Leaves GL_DRAW_FRAMEBUFFER bound to 0 and changes
+-/// GL_READ_FRAMEBUFFER.
++/// display. Leaves GL_DRAW_FRAMEBUFFER bound to 0 after rendering.
+ pub fn present(eyes: []const Eye) void {
+     if (g_state == .unknown) {
+         g_state = .off;
+@@ -713,82 +839,55 @@ pub fn present(eyes: []const Eye) void {
+     if (fs.shouldRender == 0) g_stats.no_render += 1;
+     if (!check(x.xrBeginFrame(g_session, &.{ .type = TYPE_FRAME_BEGIN_INFO }), "xrBeginFrame")) return;
+ 
+-    var quads: [2]CompositionLayerQuad = undefined;
+-    var proj_views: [2]CompositionLayerProjectionView = undefined;
+-    var proj: CompositionLayerProjection = undefined;
+-    var layers: [3]*const anyopaque = undefined;
+-    var n: u32 = 0;
+-    // Clear jobs leave the scissor test on, and it limits blits and clears.
+-    host.gl.glDisable(0x0C11); // GL_SCISSOR_TEST
+-    if (fs.shouldRender != 0 and g_background and ensureBackground()) {
+-        var vs: ViewState = .{};
+-        var views: [2]View = .{ .{}, .{} };
+-        var count: u32 = 0;
+-        if (check(x.xrLocateViews(g_session, &.{ .displayTime = fs.predictedDisplayTime, .space = g_space }, &vs, views.len, &count, &views), "xrLocateViews") and
+-            count == 2 and vs.viewStateFlags & VIEW_STATE_ORIENTATION_VALID_BIT != 0)
+-        {
+-            for (&proj_views, views) |*pv, v| pv.* = .{
+-                .pose = v.pose,
+-                .fov = v.fov,
+-                .subImage = .{ .swapchain = g_bg_swapchain, .imageRect = .{ .x = 0, .y = 0, .width = BG_SIZE, .height = BG_SIZE } },
+-            };
+-            proj = .{ .space = g_space, .viewCount = 2, .views = &proj_views };
+-            layers[0] = &proj;
+-            n = 1;
+-        }
+-    }
+-    if (n == 0) g_stats.no_proj += 1;
++    var views: [2]View = @splat(.{});
++    var vs: ViewState = .{};
++    var count: u32 = 0;
++    const valid_views = fs.shouldRender != 0 and
++        check(x.xrLocateViews(g_session, &.{ .displayTime = fs.predictedDisplayTime, .space = g_space }, &vs, views.len, &count, &views), "xrLocateViews") and
++        count == views.len and vs.viewStateFlags & VIEW_STATE_POSE_VALID_BITS == VIEW_STATE_POSE_VALID_BITS;
+     const t2 = nowNs();
+     g_stats.locate += t2 - t1;
+-    const w = eyes[0].width;
+-    const h = eyes[0].height;
+-    g_stats.w = w;
+-    g_stats.h = h;
+-    if (fs.shouldRender != 0 and w != 0 and h != 0 and ensureSwapchain(w * @as(u32, @intCast(eyes.len)), h)) {
+-        var index: u32 = 0;
+-        if (check(x.xrAcquireSwapchainImage(g_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }, &index), "xrAcquireSwapchainImage")) {
+-            if (check(x.xrWaitSwapchainImage(g_swapchain, &.{ .timeout = INFINITE_DURATION }), "xrWaitSwapchainImage")) {
+-                const gl = &host.gl;
+-                gl.glBindFramebuffer(0x8CA9, g_fbo); // GL_DRAW_FRAMEBUFFER
+-                gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, g_images[index].image, 0);
+-                for (eyes, 0..) |eye, i| {
+-                    const x0: i32 = @intCast(i * w);
+-                    gl.glBindFramebuffer(0x8CA8, eye.fbo); // GL_READ_FRAMEBUFFER
+-                    // Flip: OpenGL swapchain images have row 0 at the bottom.
+-                    gl.glBlitFramebuffer(0, 0, @intCast(eye.width), @intCast(eye.height), x0, @intCast(h), x0 + @as(i32, @intCast(w)), 0, 0x4000, 0x2601);
+-                }
+-                // The game leaves alpha undefined (its back buffer is X8R8G8B8),
+-                // and the menu leaves it at 0. SteamVR blends quads by alpha
+-                // outside its dashboard, which made the menu invisible.
+-                gl.glColorMask(0, 0, 0, 1);
+-                gl.glClearColor(0, 0, 0, 1);
+-                gl.glClear(0x4000); // GL_COLOR_BUFFER_BIT
+-                gl.glColorMask(1, 1, 1, 1);
+-                gl.glFramebufferTexture2D(0x8CA9, 0x8CE0, 0x0DE1, 0, 0);
+-                gl.glBindFramebuffer(0x8CA9, 0);
+-            }
+-            _ = check(x.xrReleaseSwapchainImage(g_swapchain, &.{ .type = TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO }), "xrReleaseSwapchainImage");
+-            const height_m = g_screen_width * @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(w));
+-            for (eyes, 0..) |_, i| {
+-                quads[i] = .{
+-                    .space = g_space,
+-                    .eyeVisibility = if (eyes.len == 1) EYE_VISIBILITY_BOTH else if (i == 0) EYE_VISIBILITY_LEFT else EYE_VISIBILITY_RIGHT,
+-                    .subImage = .{ .swapchain = g_swapchain, .imageRect = .{ .x = @intCast(i * w), .y = 0, .width = @intCast(w), .height = @intCast(h) } },
+-                    .pose = .{ .position = .{ .z = -g_screen_distance } },
+-                    .size = .{ g_screen_width, height_m },
+-                };
+-                layers[n] = &quads[i];
+-                n += 1;
++    g_stats.w = eyes[0].width;
++    g_stats.h = eyes[0].height;
++    var proj_views: [2]CompositionLayerProjectionView = undefined;
++    const proj: CompositionLayerProjection = .{ .space = g_space, .viewCount = proj_views.len, .views = &proj_views };
++    const layers = [_]*const anyopaque{&proj};
++    var rendered = false;
++    const can_render = valid_views and eyes[0].width != 0 and eyes[0].height != 0;
++    if (can_render) {
++        beginProjection();
++        defer endProjection();
++        rendered = true;
++        for (&g_swapchains, views, &proj_views, 0..) |*sc, view, *pv, i| {
++            const eye = eyes[if (eyes.len == 1) 0 else i];
++            if (((i == 0 or eyes.len != 1) and !copySource(eye)) or !renderView(sc, view, eye)) {
++                rendered = false;
++                break;
+             }
++            pv.* = .{
++                .pose = view.pose,
++                .fov = view.fov,
++                .subImage = .{ .swapchain = sc.handle, .imageRect = .{
++                    .x = 0,
++                    .y = 0,
++                    .width = @intCast(sc.width),
++                    .height = @intCast(sc.height),
++                } },
++            };
+         }
+     }
++    if (!rendered) g_stats.no_proj += 1;
+     const t3 = nowNs();
+     g_stats.acquire += t3 - t2;
+-    defer g_stats.end += nowNs() - t3;
+-    const end: FrameEndInfo = .{ .displayTime = fs.predictedDisplayTime, .layerCount = n, .layers = if (n != 0) &layers else null };
+-    if (check(x.xrEndFrame(g_session, &end), "xrEndFrame")) {
++    const end: FrameEndInfo = .{ .displayTime = fs.predictedDisplayTime, .layerCount = @intFromBool(rendered), .layers = if (rendered) &layers else null };
++    if (check(x.xrEndFrame(g_session, &end), "xrEndFrame") and rendered) {
+         g_frames += 1;
+-        if (g_frames == 1) std.debug.print("[WINS:XR] first frame submitted\n", .{});
++        if (g_frames == 1) std.debug.print("[WINS:XR] first projection frame submitted\n", .{});
++    }
++    g_stats.end += nowNs() - t3;
++    if (can_render and !rendered) {
++        std.debug.print("[WINS:XR] projection rendering failed; showing the window only\n", .{});
++        shutdown();
+     }
+ }
+ 

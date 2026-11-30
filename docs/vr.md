@@ -50,7 +50,6 @@ still alternates frames, as described below.
 | `WINS_XR` | off | `1` shows the game in the headset |
 | `WINS_XR_SCREEN_WIDTH` | `3.0` | Width of the virtual screen, in meters |
 | `WINS_XR_SCREEN_DISTANCE` | `2.5` | Distance of the virtual screen, in meters |
-| `WINS_XR_BACKGROUND` | `1` | `0` leaves out the dark projection layer behind the screen |
 | `WINS_XR_STATS` | `1` | `0` hides the per-second frame timings |
 | `XR_RUNTIME_JSON` | see below | OpenXR runtime manifest, which must be 32-bit |
 
@@ -75,6 +74,10 @@ The runtime takes the OpenGL context through GLX
 driver unless `SDL_VIDEO_DRIVER` says otherwise. On Wayland this runs
 under XWayland. If OpenXR cannot start, the log says why
 (`[WINS:XR] ...`) and the game runs in the window only.
+
+The OpenXR projection layer contains the game screen and its dark
+surroundings. Each eye uses a swapchain at the runtime's recommended
+resolution, with the eye pose and field of view sampled for that frame.
 
 Each present waits for the headset's next frame (`xrWaitFrame`), which
 paces the game to the headset's refresh rate. While the game presents

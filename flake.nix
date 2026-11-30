@@ -70,6 +70,7 @@
           git apply ${./native/wins-show-cursor.patch}
           git apply ${./native/wins-implicit-swapchain.patch}
           git apply ${./native/wins-d3d9-dirty-chunks.patch}
+          git apply ${./native/wins-openxr-projection.patch}
           runHook postPatch
         '';
 

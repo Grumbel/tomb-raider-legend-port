@@ -60,6 +60,11 @@ enough for both eyes, and the projection shader maps it into each eye's
 asymmetric FOV. Fast head motion can expose the source image's edge.
 The HUD is part of the game image and can be cropped at the edges.
 
+Immersive mode reports the headset render size to Legend's graphics
+adapter. Both windowed and fullscreen game settings use that size.
+Immersive mode copies the desktop graphics preferences on first use
+and saves its settings separately.
+
 `WINS_XR_GAME_UNITS_PER_METER` sets the scale of positional movement
 and stereo eye separation in game units. It defaults to 512.
 

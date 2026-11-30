@@ -75,6 +75,7 @@
           git apply ${./native/wins-stereo-same-frame.patch}
           git apply ${./native/wins-tr7-vr-camera.patch}
           git apply ${./native/wins-openxr-immersive.patch}
+          git apply ${./native/wins-openxr-resolution.patch}
           runHook postPatch
         '';
 
@@ -262,6 +263,17 @@
           WINS_TR7_STATE_DIR=$(realpath -e -- "$state")
           export LOCALAPPDATA
           LOCALAPPDATA=$(realpath -e -- "$config")
+
+          if [[ "''${WINS_XR_IMMERSIVE:-}" == 1 ]]; then
+            # Legend can save a replacement mode when the headset's adapter
+            # does not advertise the previously saved desktop mode.
+            desktop_config="$LOCALAPPDATA"
+            LOCALAPPDATA="$desktop_config/immersive"
+            mkdir -p -- "$LOCALAPPDATA"
+            if [[ ! -e "$LOCALAPPDATA/.options-migrated" && -f "$desktop_config/wins_reg.bin" ]]; then
+              cp -a --update=none -- "$desktop_config/wins_reg.bin" "$LOCALAPPDATA/"
+            fi
+          fi
 
           if [[ "$data" != "$LOCALAPPDATA" &&
                 ! -e "$LOCALAPPDATA/.options-migrated" ]]; then

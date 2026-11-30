@@ -1,0 +1,81 @@
+diff --git a/native/winrun32.zig b/native/winrun32.zig
+index c2bed1e..89f2222 100644
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -6342,6 +6342,9 @@ fn patchTr7Resolution(image: []u8) void {
+ }
+ 
+ fn setTr7Resolution(image: []u8, width: u32, height: u32) void {
++    // Legend's fullscreen path uses the adapter mode instead of the
++    // windowed defaults. Report the same render size for both paths.
++    if (@import("wins_xr.zig").immersiveRequested()) d3d9.setDisplaySize(width, height);
+     // Change the defaults before the game allocates its back buffer and viewport.
+     std.mem.writeInt(u32, image[0x469c..][0..4], width, .little);
+     std.mem.writeInt(u32, image[0x46a6..][0..4], height, .little);
+diff --git a/native/wins_d3d9.zig b/native/wins_d3d9.zig
+index 1837dc8..e7b5486 100644
+--- a/native/wins_d3d9.zig
++++ b/native/wins_d3d9.zig
+@@ -2730,6 +2730,15 @@ pub const kDisplayMode: D3DDISPLAYMODE = .{
+     .Format = D3DFMT_X8R8G8B8,
+ };
+ 
++var g_display_mode = kDisplayMode;
++
++/// The verified Legend image can request an immersive render size before D3D9
++/// starts. The host desktop window is still sized separately.
++pub fn setDisplaySize(width: u32, height: u32) void {
++    g_display_mode.Width = width;
++    g_display_mode.Height = height;
++}
++
+ fn fillAscii(dest: []u8, text: []const u8) void {
+     @memset(dest, 0);
+     const n = @min(dest.len, text.len);
+@@ -2800,7 +2809,7 @@ fn d3d9_EnumAdapterModes(this: *anyopaque, adapter: u32, format: u32, mode: u32,
+     if (format != 0 and !isRenderTargetFormat(format)) return D3DERR_INVALIDARG;
+     const out: ?*align(1) D3DDISPLAYMODE = if (pMode) |p| @ptrCast(p) else null;
+     const m = out orelse return E_POINTER;
+-    var value = kDisplayMode;
++    var value = g_display_mode;
+     value.Format = if (format == 0) kDisplayMode.Format else format;
+     m.* = value;
+     return D3D_OK;
+@@ -2813,7 +2822,7 @@ fn d3d9_GetAdapterDisplayMode(this: *anyopaque, adapter: u32, pMode: ?*anyopaque
+     if (adapter != 0) return D3DERR_INVALIDARG;
+     const out: ?*align(1) D3DDISPLAYMODE = if (pMode) |p| @ptrCast(p) else null;
+     const m = out orelse return E_POINTER;
+-    m.* = kDisplayMode;
++    m.* = g_display_mode;
+     return D3D_OK;
+ }
+ /// D3DCAPS9 (304 bytes, 76 dwords) exactly as wined3d reports it for this
+@@ -3655,7 +3664,7 @@ fn dev9_GetDisplayMode(this: *anyopaque, swap_chain: u32, pMode: ?*anyopaque) ca
+     _ = this;
+     const out: *align(1) D3DDISPLAYMODE = if (pMode) |p| @ptrCast(p) else return D3DERR_INVALIDCALL;
+     if (swap_chain != 0) return D3DERR_INVALIDCALL;
+-    out.* = kDisplayMode;
++    out.* = g_display_mode;
+     return D3D_OK;
+ }
+ 
+@@ -3781,7 +3790,7 @@ const SwapChain = extern struct {
+ 
+     fn display(_: *SwapChain, result: ?*D3DDISPLAYMODE) callconv(W) HRESULT {
+         const out = result orelse return D3DERR_INVALIDCALL;
+-        out.* = kDisplayMode;
++        out.* = g_display_mode;
+         return D3D_OK;
+     }
+ 
+@@ -3807,8 +3816,8 @@ fn dev9_CreateAdditionalSwapChain(this: *anyopaque, parameters: ?*D3DPRESENT_PAR
+     var p = requested.*;
+     if (p.Windowed == 0 or p.BackBufferCount > 1 or p.MultiSampleType != D3DMULTISAMPLE_NONE)
+         return D3DERR_NOTAVAILABLE;
+-    if (p.BackBufferWidth == 0) p.BackBufferWidth = kDisplayMode.Width;
+-    if (p.BackBufferHeight == 0) p.BackBufferHeight = kDisplayMode.Height;
++    if (p.BackBufferWidth == 0) p.BackBufferWidth = g_display_mode.Width;
++    if (p.BackBufferHeight == 0) p.BackBufferHeight = g_display_mode.Height;
+     if (p.BackBufferWidth > 4096 or p.BackBufferHeight > 4096) return D3DERR_NOTAVAILABLE;
+     if (p.BackBufferFormat == 0) p.BackBufferFormat = kDisplayMode.Format;
+     p.BackBufferCount = 1;

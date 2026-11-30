@@ -65,6 +65,22 @@ adapter. Both windowed and fullscreen game settings use that size.
 Immersive mode copies the desktop graphics preferences on first use
 and saves its settings separately.
 
+Immersive mode defaults to FXAA and a level game camera. FXAA runs in
+the headset projection pass, independent of Legend's multisample
+setting. Horizon lock removes authored pitch and roll while preserving
+yaw and the camera's position. Headset pitch and roll still apply.
+Set `WINS_XR_ANTIALIAS=0` or `WINS_XR_HORIZON_LOCK=0` to disable either.
+
+To change those settings while playing, launch the debug menu build:
+
+```sh
+nix run .#with-menu-hook -- --vr-immersive
+```
+
+Hold both bumpers and press View/Back to open or close the menu. Use
+the D-pad to select a control and A to toggle it. F8 and the mouse
+also work. The controls apply for the current run.
+
 `WINS_XR_GAME_UNITS_PER_METER` sets the scale of positional movement
 and stereo eye separation in game units. It defaults to 512.
 

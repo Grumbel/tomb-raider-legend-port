@@ -76,6 +76,7 @@
           git apply ${./native/wins-tr7-vr-camera.patch}
           git apply ${./native/wins-openxr-immersive.patch}
           git apply ${./native/wins-openxr-resolution.patch}
+          git apply ${./native/wins-openxr-comfort.patch}
           runHook postPatch
         '';
 
@@ -117,6 +118,7 @@
         pname = "tr7-menu-hook";
         version = "3892806";
         src = ./external/TRLAU-menu-hook;
+        patches = [ ./native/tr7-menu-gamepad.patch ];
         buildInputs = [ mingw32.windows.mcfgthreads ];
         dontConfigure = true;
         dontStrip = true;

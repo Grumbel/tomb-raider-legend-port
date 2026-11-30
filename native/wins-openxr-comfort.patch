@@ -1,0 +1,314 @@
+diff --git a/native/winrun32.zig b/native/winrun32.zig
+index 89f2222..d9a2388 100644
+--- a/native/winrun32.zig
++++ b/native/winrun32.zig
+@@ -6486,6 +6486,7 @@ fn resolveImport(dll: []const u8, name: []const u8) ?*const anyopaque {
+         if (std.mem.eql(u8, name, "LoadLibraryA")) return @ptrCast(&LoadLibraryA);
+         if (std.mem.eql(u8, name, "LoadLibraryExA")) return @ptrCast(&LoadLibraryExA);
+         if (std.mem.eql(u8, name, "FreeLibrary")) return @ptrCast(&FreeLibrary);
++        if (std.mem.eql(u8, name, "K32EnumProcessModules")) return @ptrCast(&EnumProcessModules);
+         if (std.mem.eql(u8, name, "GetProcAddress")) return @ptrCast(&GetProcAddress);
+         if (std.mem.eql(u8, name, "VirtualAlloc")) return @ptrCast(&VirtualAlloc);
+         if (std.mem.eql(u8, name, "VirtualFree")) return @ptrCast(&VirtualFree);
+@@ -6895,6 +6896,14 @@ fn GetProcAddress(hModule: usize, lpProcName: ?[*:0]const u8) callconv(W) ?*cons
+             return @ptrCast(&steamclient_CreateInterface);
+         }
+ 
++        if (dllNameForHandle(hModule)) |dll| {
++            if (std.ascii.eqlIgnoreCase(dll, "kernel32.dll") and @import("wins_xr.zig").immersiveRequested()) {
++                const xr = @import("wins_xr.zig");
++                if (std.mem.eql(u8, slice, "WINS_GetVrComfortFlags")) return @ptrCast(&xr.getComfortFlags);
++                if (std.mem.eql(u8, slice, "WINS_SetVrComfortFlags")) return @ptrCast(&xr.setComfortFlags);
++            }
++        }
++
+         const mod_hit = if (dllNameForHandle(hModule)) |dll| resolveImport(dll, slice) else null;
+         const res = mod_hit orelse
+             resolveImport("kernel32.dll", slice) orelse
+diff --git a/native/winrun_kernel32.zig b/native/winrun_kernel32.zig
+index deaa736..2410e86 100644
+--- a/native/winrun_kernel32.zig
++++ b/native/winrun_kernel32.zig
+@@ -1419,6 +1419,112 @@ fn cpuMask(n: u32) u64 {
+     return if (n >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(n)) - 1;
+ }
+ 
++const ProcessorNumber = extern struct {
++    group: u16 = 0,
++    number: u8,
++    reserved: u8 = 0,
++};
++
++const GroupAffinity = extern struct {
++    mask: usize,
++    group: u16 = 0,
++    reserved: [3]u16 = @splat(0),
++};
++
++const GroupInformation = extern struct {
++    relationship: u32 = 4, // RelationGroup
++    size: u32 = @sizeOf(GroupInformation),
++    maximum_group_count: u16 = 1,
++    active_group_count: u16 = 1,
++    reserved: [20]u8 = @splat(0),
++    maximum_processor_count: u8,
++    active_processor_count: u8,
++    group_reserved: [38]u8 = @splat(0),
++    active_processor_mask: usize,
++};
++
++const CoreInformation = extern struct {
++    relationship: u32 = 0, // RelationProcessorCore
++    size: u32 = @sizeOf(CoreInformation),
++    flags: u8 = 0,
++    efficiency_class: u8 = 0,
++    reserved: [20]u8 = @splat(0),
++    group_count: u16 = 1,
++    affinity: GroupAffinity,
++};
++
++fn GetCurrentProcessorNumberEx(out: *ProcessorNumber) callconv(W) void {
++    var cpu: usize = 0;
++    _ = linux.getcpu(&cpu, null);
++    out.* = .{ .number = @intCast(cpu % @min(cpuCount(), @bitSizeOf(usize))) };
++}
++
++/// WINS presents a single, flat processor group. Each reported CPU
++/// has its own core record, matching the affinity masks exposed here.
++fn GetLogicalProcessorInformationEx(relationship: u32, buffer: ?[*]u8, length: ?*u32) callconv(W) i32 {
++    const size = length orelse {
++        setLastError(87);
++        return 0;
++    };
++    const count: u8 = @intCast(@min(cpuCount(), @bitSizeOf(usize)));
++    const need: u32 = switch (relationship) {
++        0 => @as(u32, count) * @sizeOf(CoreInformation),
++        4 => @sizeOf(GroupInformation),
++        else => {
++            setLastError(50); // ERROR_NOT_SUPPORTED
++            return 0;
++        },
++    };
++    const available = size.*;
++    size.* = need;
++    if (buffer == null or available < need) {
++        setLastError(122); // ERROR_INSUFFICIENT_BUFFER
++        return 0;
++    }
++    const output = buffer.?;
++    if (relationship == 0) {
++        for (0..count) |cpu| {
++            const info: CoreInformation = .{ .affinity = .{ .mask = @as(usize, 1) << @intCast(cpu) } };
++            @memcpy(output[cpu * @sizeOf(CoreInformation) ..][0..@sizeOf(CoreInformation)], std.mem.asBytes(&info));
++        }
++    } else {
++        const info: GroupInformation = .{
++            .maximum_processor_count = count,
++            .active_processor_count = count,
++            .active_processor_mask = @truncate(cpuMask(count)),
++        };
++        @memcpy(output[0..@sizeOf(GroupInformation)], std.mem.asBytes(&info));
++    }
++    return 1;
++}
++
++fn GetThreadGroupAffinity(thread: usize, out: ?*GroupAffinity) callconv(W) i32 {
++    const affinity = out orelse {
++        setLastError(87);
++        return 0;
++    };
++    const tid: ?u32 = if (thread == ~@as(usize, 1))
++        @intCast(linux.gettid())
++    else if (comptime builtin.link_libc)
++        @import("winrun_threads.zig").threadTid(thread)
++    else
++        null;
++    const id = tid orelse {
++        setLastError(6);
++        return 0;
++    };
++    var cpus: linux.cpu_set_t = @splat(0);
++    if (linux.errno(linux.syscall3(.sched_getaffinity, id, @sizeOf(@TypeOf(cpus)), @intFromPtr(&cpus))) != .SUCCESS) {
++        setLastError(6);
++        return 0;
++    }
++    // Compress the Linux affinity set into WINS's single active CPU group.
++    var count: u32 = 0;
++    for (cpus) |mask| count += @popCount(mask);
++    affinity.* = .{ .mask = @truncate(cpuMask(@min(count, @bitSizeOf(usize)))) };
++    return 1;
++}
++
+ fn GetSystemInfo(si: ?[*]u8) callconv(W) void {
+     if (si) |p| {
+         @memset(p[0..48], 0);
+@@ -4548,6 +4654,9 @@ pub fn lookup(name: []const u8) ?usize {
+     if (std.mem.eql(u8, name, "SetFileAttributesA")) return @intFromPtr(&SetFileAttributesA);
+     if (std.mem.eql(u8, name, "GetLogicalDrives")) return @intFromPtr(&GetLogicalDrives);
+     if (std.mem.eql(u8, name, "GetModuleFileNameA")) return @intFromPtr(&GetModuleFileNameA);
++    if (std.mem.eql(u8, name, "GetCurrentProcessorNumberEx")) return @intFromPtr(&GetCurrentProcessorNumberEx);
++    if (std.mem.eql(u8, name, "GetLogicalProcessorInformationEx")) return @intFromPtr(&GetLogicalProcessorInformationEx);
++    if (std.mem.eql(u8, name, "GetThreadGroupAffinity")) return @intFromPtr(&GetThreadGroupAffinity);
+     if (std.mem.eql(u8, name, "GetProcessAffinityMask")) return @intFromPtr(&GetProcessAffinityMask);
+     if (std.mem.eql(u8, name, "GetProcessId")) return @intFromPtr(&GetProcessId);
+     if (std.mem.eql(u8, name, "GetProcessTimes")) return @intFromPtr(&GetProcessTimes);
+diff --git a/native/winrun_msvcrt.zig b/native/winrun_msvcrt.zig
+index 6239e0e..bd1b65b 100644
+--- a/native/winrun_msvcrt.zig
++++ b/native/winrun_msvcrt.zig
+@@ -3872,7 +3872,11 @@ fn mmioSetInfo(hmmio: usize, pmmioinfo: ?*const MMIOINFO, wFlags: u32) callconv(
+     return 0;
+ }
+ 
++// The MinGW MSVCRT import is data, matching the Win32 ANSI code page.
++var locale_code_page: u32 = 1252;
++
+ pub fn lookup(name: []const u8) ?usize {
++    if (std.mem.eql(u8, name, "__lc_codepage")) return @intFromPtr(&locale_code_page);
+     // Data exports
+     if (std.mem.eql(u8, name, "_fmode")) return @intFromPtr(&msvcrt_fmode);
+     if (std.mem.eql(u8, name, "_commode")) return @intFromPtr(&msvcrt_commode);
+diff --git a/native/wins_tr7_camera.zig b/native/wins_tr7_camera.zig
+index 3d62a79..1dede1e 100644
+--- a/native/wins_tr7_camera.zig
++++ b/native/wins_tr7_camera.zig
+@@ -85,6 +85,36 @@ fn installHooks(hooks: []const Hook, image: []u8, name: []const u8) void {
+     for (hooks) |hook| hook.install(image);
+ }
+ 
++fn levelHorizon(matrix: *align(16) Transform) void {
++    // The view matrix stores world-to-camera axes in its rows. Remove
++    // authored pitch and roll while preserving yaw and world position.
++    const forward_x = matrix[0][2];
++    const forward_y = matrix[1][2];
++    const horizontal_sq = forward_x * forward_x + forward_y * forward_y;
++    // At a vertical pole the camera's right axis still defines its yaw.
++    const right_x = matrix[0][0];
++    const right_y = matrix[1][0];
++    const x, const y = if (horizontal_sq > 0.000001)
++        .{ forward_x / @sqrt(horizontal_sq), forward_y / @sqrt(horizontal_sq) }
++    else blk: {
++        const length = @sqrt(right_x * right_x + right_y * right_y);
++        if (length <= 0.000001) return;
++        break :blk .{ -right_y / length, right_x / length };
++    };
++    const t = matrix[3];
++    var position: [3]f32 = undefined;
++    for (0..3) |i| {
++        position[i] = -(matrix[i][0] * t[0] + matrix[i][1] * t[1] + matrix[i][2] * t[2]);
++    }
++    const w = [4]f32{ matrix[0][3], matrix[1][3], matrix[2][3], t[3] };
++    matrix.* = .{
++        .{ y, 0, x, w[0] },
++        .{ -x, 0, y, w[1] },
++        .{ 0, -1, 0, w[2] },
++        .{ -y * position[0] + x * position[1], position[2], -x * position[0] - y * position[1], w[3] },
++    };
++}
++
+ fn trackedTransform(camera: Tr7Camera) callconv(GuestC) void {
+     const original: CameraFn = @ptrFromInt(build_transform);
+     original(camera);
+@@ -97,8 +127,10 @@ fn trackedTransform(camera: Tr7Camera) callconv(GuestC) void {
+     // up, back. Invert the head rotation and flip Y and Z, then apply it
+     // to each column of the world-to-view transform, including the translation.
+     const into_view = xr.Quaternion{ .x = -head.x, .y = head.y, .z = head.z, .w = head.w };
++    const level = pose.focal_distance != null and xr.horizonLocked();
+     for (view_matrices) |offset| {
+         const matrix: *align(16) Transform = @ptrFromInt(@intFromPtr(camera) + offset);
++        if (level) levelHorizon(matrix);
+         for (matrix, 0..) |*column, i| {
+             var point: xr.Vector3 = .{ .x = column[0], .y = column[1], .z = column[2] };
+             if (i == 3) {
+diff --git a/native/wins_xr.zig b/native/wins_xr.zig
+index b456db8..394efb1 100644
+--- a/native/wins_xr.zig
++++ b/native/wins_xr.zig
+@@ -373,6 +373,22 @@ var g_game_projection: ?[2]f32 = null;
+ var g_headset_lens: ?HeadsetLens = null;
+ var g_immersive = false;
+ var g_logged_immersive = false;
++const comfort_horizon: u32 = 1;
++const comfort_aa: u32 = 2;
++var g_comfort = std.atomic.Value(u32).init(comfort_horizon | comfort_aa);
++
++pub fn getComfortFlags() callconv(.winapi) u32 {
++    return g_comfort.load(.monotonic);
++}
++
++pub fn setComfortFlags(flags: u32) callconv(.winapi) void {
++    g_comfort.store(flags & (comfort_horizon | comfort_aa), .monotonic);
++}
++
++pub fn horizonLocked() bool {
++    return g_comfort.load(.monotonic) & comfort_horizon != 0;
++}
++
+ var g_units_per_meter: f32 = 512;
+ var g_view_configs: [2]ViewConfigurationView = @splat(.{});
+ var g_head_recenter: ?Time = null;
+@@ -779,6 +795,16 @@ fn destroyInstance() void {
+ fn setup() bool {
+     if (!setupInstance()) return false;
+     g_immersive = immersiveRequested();
++    if (g_immersive) {
++        var comfort: u32 = comfort_horizon | comfort_aa;
++        if (getenv("WINS_XR_HORIZON_LOCK")) |v| {
++            if (std.mem.eql(u8, std.mem.span(v), "0")) comfort &= ~comfort_horizon;
++        }
++        if (getenv("WINS_XR_ANTIALIAS")) |v| {
++            if (std.mem.eql(u8, std.mem.span(v), "0")) comfort &= ~comfort_aa;
++        }
++        g_comfort.store(comfort, .monotonic);
++    }
+     g_units_per_meter = envFloat("WINS_XR_GAME_UNITS_PER_METER", g_units_per_meter);
+     var req: GraphicsRequirementsOpenGL = .{};
+     if (!check(x.xrGetOpenGLGraphicsRequirementsKHR(g_instance, g_system, &req), "xrGetOpenGLGraphicsRequirementsKHR")) return false;
+@@ -924,6 +950,30 @@ const projection_fragment =
+     \\uniform vec4 view_params[4];
+     \\in vec2 screen_uv;
+     \\out vec4 color;
++    \\float luma(vec3 rgb) {
++    \\    return dot(rgb, vec3(0.299, 0.587, 0.114));
++    \\}
++    \\vec3 sample_game(vec2 uv) {
++    \\    vec3 center = texture(game_image, uv).rgb;
++    \\    if (view_params[2].w < 0.5)
++    \\        return center;
++    \\    // FXAA estimates the edge direction in source-image texels.
++    \\    vec2 px = 1.0 / vec2(textureSize(game_image, 0));
++    \\    float nw = luma(texture(game_image, uv + px * vec2(-1, -1)).rgb);
++    \\    float ne = luma(texture(game_image, uv + px * vec2( 1, -1)).rgb);
++    \\    float sw = luma(texture(game_image, uv + px * vec2(-1,  1)).rgb);
++    \\    float se = luma(texture(game_image, uv + px * vec2( 1,  1)).rgb);
++    \\    float lo = min(luma(center), min(min(nw, ne), min(sw, se)));
++    \\    float hi = max(luma(center), max(max(nw, ne), max(sw, se)));
++    \\    if (hi - lo < max(0.0312, hi * 0.125))
++    \\        return center;
++    \\    vec2 dir = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));
++    \\    float reduce = max((nw + ne + sw + se) * (1.0 / 32.0), 1.0 / 128.0);
++    \\    dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -8.0, 8.0) * px;
++    \\    vec3 inner = 0.5 * (texture(game_image, uv - dir / 6.0).rgb + texture(game_image, uv + dir / 6.0).rgb);
++    \\    vec3 outer = 0.5 * inner + 0.25 * (texture(game_image, uv - dir * 0.5).rgb + texture(game_image, uv + dir * 0.5).rgb);
++    \\    return (luma(outer) < lo || luma(outer) > hi) ? inner : outer;
++    \\}
+     \\void main() {
+     \\    vec4 fov = view_params[0];
+     \\    vec4 orientation = view_params[1];
+@@ -945,7 +995,7 @@ const projection_fragment =
+     \\        uv = hit / vec2(screen.x, -screen.y) + 0.5;
+     \\    }
+     \\    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))))
+-    \\        color = vec4(texture(game_image, uv).rgb, 1.0);
++    \\        color = vec4(sample_game(uv), 1.0);
+     \\}
+ ;
+ 
+@@ -1062,6 +1112,7 @@ fn renderView(sc: *const Swapchain, view: View, eye: Eye, source: ?ImmersiveSour
+         };
+         if (source) |game| {
+             params[12..16].* = .{ game.projection[0], game.projection[1], 1, 1 };
++            params[11] = @floatFromInt(@intFromBool(g_comfort.load(.monotonic) & comfort_aa != 0));
+         }
+         gl.glViewport(0, 0, @intCast(sc.width), @intCast(sc.height));
+         gl.glUniform4fv(g_view_uniform, 4, &params);

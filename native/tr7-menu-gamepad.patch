@@ -1,0 +1,73 @@
+--- a/src/menu/Menu.cpp
++++ b/src/menu/Menu.cpp
+@@ -19,6 +19,10 @@
+ {
+ 	ImGui::CreateContext();
+ 
++#ifdef TR7_WINS
++	ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
++#endif
++
+ 	// We can do this since we always create the menu after D3D_Init
+ 	ImGui_ImplWin32_Init(cdc::PCDeviceManager::GetInstance()->GetWindow());
+ 
+@@ -80,6 +84,15 @@
+ 
+ 	ImGui::NewFrame();
+ 
++#ifdef TR7_WINS
++	// Both bumpers + View/Back open or close the overlay. Keep F8 for
++	// keyboard users, and reuse the menu's existing game-input lock.
++	if (ImGui::IsKeyDown(ImGuiKey_GamepadL1) &&
++	    ImGui::IsKeyDown(ImGuiKey_GamepadR1) &&
++	    ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false))
++		SetFocus(!m_focus);
++#endif
++
+ 	// Draw the menu
+ 	if (m_visible)
+ 	{
+@@ -106,8 +119,43 @@
+ 	}
+ }
+ 
++#ifdef TR7_WINS
++static void DrawVrComfort(bool focus)
++{
++	using GetFlags = DWORD (WINAPI*)();
++	using SetFlags = void (WINAPI*)(DWORD);
++	static const auto kernel = GetModuleHandleA("kernel32.dll");
++	static const auto getFlags = reinterpret_cast<GetFlags>(GetProcAddress(kernel, "WINS_GetVrComfortFlags"));
++	static const auto setFlags = reinterpret_cast<SetFlags>(GetProcAddress(kernel, "WINS_SetVrComfortFlags"));
++	static bool wasFocused = false;
++	if (getFlags && setFlags && focus)
++	{
++		const auto center = ImGui::GetMainViewport()->GetCenter();
++		ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
++		if (!wasFocused)
++			ImGui::SetNextWindowFocus();
++		if (ImGui::Begin("VR comfort", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
++		{
++			const DWORD flags = getFlags();
++			bool horizon = (flags & 1) != 0;
++			bool antialias = (flags & 2) != 0;
++			const bool changedHorizon = ImGui::Checkbox("Lock game camera to horizon", &horizon);
++			const bool changedAntialias = ImGui::Checkbox("Anti-aliasing (FXAA)", &antialias);
++			if (changedHorizon || changedAntialias)
++				setFlags((horizon ? 1 : 0) | (antialias ? 2 : 0));
++			ImGui::TextUnformatted("D-pad to move, A to toggle");
++		}
++		ImGui::End();
++	}
++	wasFocused = focus;
++}
++#endif
++
+ void Menu::Draw() noexcept
+ {
++#ifdef TR7_WINS
++	DrawVrComfort(m_focus);
++#endif
+ 	auto& modules = Hook::GetInstance().GetModules();
+ 
+ 	if (m_focus && ImGui::BeginMainMenuBar())

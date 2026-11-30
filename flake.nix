@@ -3,7 +3,7 @@
   description = "Run Tomb Raider: Legend 1.2 on Linux with the native WINS loader";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
   };
 
   outputs = { nixpkgs, ... }:
@@ -278,8 +278,14 @@
           # WINS submits GL calls on its own render thread. Mesa's GL
           # marshalling adds costly client-array uploads to this path.
           export mesa_glthread="''${mesa_glthread-false}"
-          export LD_LIBRARY_PATH="/run/opengl-driver-32/lib:${pkgs32.mesa}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-/run/opengl-driver-32/lib/dri:${pkgs32.mesa}/lib/dri}"
+          # Use the Mesa built against winrun32's glibc. The system's
+          # /run/opengl-driver-32 follows the NixOS channel and can need a
+          # newer glibc than this flake's (Mesa 26.3 needs GLIBC_2.43), which
+          # makes every EGL/GLX/Vulkan driver fail to load.
+          export LD_LIBRARY_PATH="${pkgs32.mesa}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-${pkgs32.mesa}/lib/dri}"
+          export __EGL_VENDOR_LIBRARY_DIRS="''${__EGL_VENDOR_LIBRARY_DIRS:-${pkgs32.mesa}/share/glvnd/egl_vendor.d}"
+          export VK_DRIVER_FILES="''${VK_DRIVER_FILES:-${pkgs32.mesa}/share/vulkan/icd.d}"
           # winrun32 is a 32-bit process and needs a 32-bit OpenXR runtime.
           # The loader looks for active_runtime.i686.json first; without it,
           # use the 32-bit manifest SteamVR keeps beside its 64-bit one.

@@ -71,6 +71,7 @@
           git apply ${./native/wins-implicit-swapchain.patch}
           git apply ${./native/wins-d3d9-dirty-chunks.patch}
           git apply ${./native/wins-openxr-projection.patch}
+          git apply ${./native/wins-openxr-stereo.patch}
           runHook postPatch
         '';
 
@@ -150,8 +151,8 @@
             --resolution WIDTHxHEIGHT    Set the internal render resolution.
                                           Default: 800x600. Width: 640-4096.
                                           Height: 480-4096.
-            --vr                         Show the game on a virtual screen in an
-                                          OpenXR headset (SteamVR's 32-bit runtime).
+            --vr                         Show a stereo virtual screen in an OpenXR
+                                          headset. Set WINS_STEREO=0 for mono.
             --menu-hook PATH             Load an experimental WINS build of
                                           TR7-Menu-Hook.asi. Disabled by default.
                                           Press F8 to toggle menu focus.
@@ -192,6 +193,7 @@
                 ;;
               --vr)
                 export WINS_XR=1
+                export WINS_STEREO="''${WINS_STEREO-parallel}"
                 shift
                 ;;
               --resolution)

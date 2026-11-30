@@ -35,15 +35,16 @@ lists the frames as `capture:` lines.
 ## Run in a headset
 
 ```sh
-nix run . -- --vr                         # sets WINS_XR=1
-WINS_STEREO=parallel nix run . -- --vr    # 3D virtual screen
+nix run . -- --vr                      # stereo virtual screen
+WINS_STEREO=0 nix run . -- --vr        # mono virtual screen
 ```
 
 Start SteamVR (with ALVR) first. The game appears on a flat virtual
 screen 3 m wide, 2.5 m in front of where the headset was when the session
-started. The desktop window keeps showing the game. Under `WINS_STEREO`
-each eye sees only its own image, so the screen shows depth. That stereo
-still alternates frames, as described below.
+started. Each headset eye gets its own game image. The desktop mirror
+shows the images side by side, and `WINS_STEREO=cross` swaps their order
+in the mirror. The game still alternates frames between eyes, as
+described below.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

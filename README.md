@@ -18,6 +18,7 @@ nix run . -- --fullscreen --resolution 1920x1080
 nix run .#with-menu-hook                  # with the TRLAU menu hook (F8)
 WINS_STEREO=cross nix run                 # side-by-side stereo 3D
 nix run . -- --vr                         # virtual screen in an OpenXR headset
+nix run . -- --vr-immersive               # headset projection and tracking
 ```
 
 Saves go to `~/.local/state/tomb-raider-legend` and options to
@@ -42,8 +43,9 @@ Saves go to `~/.local/state/tomb-raider-legend` and options to
   environment variables and the fixes needed to reach gameplay.
 - [Performance](docs/performance.md): measurements and the plan to
   speed up the Direct3D translation.
-- [Stereo 3D and VR](docs/vr.md): side-by-side stereo and the plan
-  for OpenXR through ALVR or SteamVR.
+- [Stereo 3D and VR](docs/vr.md): side-by-side stereo, a virtual
+  screen in an OpenXR headset, and immersive third-person play
+  through ALVR or SteamVR.
 - [Vendored sources](external/README.md): WINS and the menu hook,
   their revisions and how to build them.
 

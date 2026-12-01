@@ -87,6 +87,7 @@
           git apply ${./native/wins-d3d9-live-resize.patch}
           git apply ${./native/wins-openxr-game-resize.patch}
           git apply ${./native/wins-openxr-level-origin.patch}
+          git apply ${./native/wins-d3d9-gamma-ramp.patch}
           runHook postPatch
         '';
 

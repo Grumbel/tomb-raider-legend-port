@@ -157,6 +157,18 @@ The same resize is what `WINS_D3D9_RESIZE` drives on the desktop (see
 `docs/native-startup.md`). The slider has to hold one size for 12
 presents before the game image follows it, so a drag does not rebuild
 every render target on each step.
+
+The headset and the desktop mirror show the same 8-bit image. That
+image is already display-referred. The projection swapchain is
+`GL_RGBA8` when the runtime offers it, and the projection draw leaves
+`GL_FRAMEBUFFER_SRGB` off, so the compositor is not asked to decode
+those bytes. An sRGB swapchain is the fallback, and it is what made
+the headset darker than the window on SteamVR with ALVR. A runtime
+that instead treats `GL_RGBA8` as linear and encodes it for the panel
+would look too bright. Legend's
+brightness and contrast call `SetGammaRamp`. The ramp is a lookup on
+both outputs and is not written back into the game image. The lookup
+is skipped while the ramp is Direct3D's identity, `i * 257`.
 SteamVR has reported a square size from that event when the size at
 session start was not square; the height is rebuilt from that startup
 aspect before the game image is asked to change.

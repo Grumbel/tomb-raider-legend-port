@@ -39,7 +39,7 @@ diff --git a/native/wins_xr.zig b/native/wins_xr.zig
          }
          if (!check(result, "xrCreateSwapchain")) return false;
          var count: u32 = 0;
-@@ -1053,23 +1059,39 @@
+@@ -1053,23 +1059,41 @@
      var formats: [64]i64 = undefined;
      var count: u32 = 0;
      if (!check(x.xrEnumerateSwapchainFormats(g_session, formats.len, &count, &formats), "xrEnumerateSwapchainFormats")) return false;

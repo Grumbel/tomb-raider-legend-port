@@ -1,6 +1,8 @@
+diff --git a/src/menu/Menu.cpp b/src/menu/Menu.cpp
+index 2dc0649..f6e53b8 100644
 --- a/src/menu/Menu.cpp
 +++ b/src/menu/Menu.cpp
-@@ -19,6 +19,10 @@
+@@ -19,6 +19,10 @@ Menu::Menu() : PCInternalResource()
  {
  	ImGui::CreateContext();
  
@@ -11,7 +13,7 @@
  	// We can do this since we always create the menu after D3D_Init
  	ImGui_ImplWin32_Init(cdc::PCDeviceManager::GetInstance()->GetWindow());
  
-@@ -80,6 +84,15 @@
+@@ -80,6 +84,15 @@ void Menu::OnPresent()
  
  	ImGui::NewFrame();
  
@@ -27,18 +29,36 @@
  	// Draw the menu
  	if (m_visible)
  	{
-@@ -106,8 +119,43 @@
+@@ -90,7 +103,8 @@ void Menu::OnPresent()
+ 	ImGui::EndFrame();
+ 
+ 	ImGui::Render();
+-	ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
++	if (m_visible)
++		ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+ }
+ 
+ void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+@@ -106,8 +120,64 @@ void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
  	}
  }
  
 +#ifdef TR7_WINS
-+static void DrawVrComfort(bool focus)
++static FARPROC VrMenuFunction(const char* name)
++{
++	static const auto kernel = GetModuleHandleA("kernel32.dll");
++	return GetProcAddress(kernel, name);
++}
++
++static bool DrawVrComfort(bool focus)
 +{
 +	using GetFlags = DWORD (WINAPI*)();
 +	using SetFlags = void (WINAPI*)(DWORD);
-+	static const auto kernel = GetModuleHandleA("kernel32.dll");
-+	static const auto getFlags = reinterpret_cast<GetFlags>(GetProcAddress(kernel, "WINS_GetVrComfortFlags"));
-+	static const auto setFlags = reinterpret_cast<SetFlags>(GetProcAddress(kernel, "WINS_SetVrComfortFlags"));
++	static const auto getFlags = reinterpret_cast<GetFlags>(VrMenuFunction("WINS_GetVrComfortFlags"));
++	static const auto setFlags = reinterpret_cast<SetFlags>(VrMenuFunction("WINS_SetVrComfortFlags"));
++	static const auto getScale = reinterpret_cast<GetFlags>(VrMenuFunction("WINS_GetVrWorldScale"));
++	static const auto setScale = reinterpret_cast<SetFlags>(VrMenuFunction("WINS_SetVrWorldScale"));
++	bool close = false;
 +	static bool wasFocused = false;
 +	if (getFlags && setFlags && focus)
 +	{
@@ -55,19 +75,45 @@
 +			const bool changedAntialias = ImGui::Checkbox("Anti-aliasing (FXAA)", &antialias);
 +			if (changedHorizon || changedAntialias)
 +				setFlags((horizon ? 1 : 0) | (antialias ? 2 : 0));
-+			ImGui::TextUnformatted("D-pad to move, A to toggle");
++			if (getScale && setScale)
++			{
++				int scale = static_cast<int>(getScale());
++				if (ImGui::SliderInt("World scale", &scale, 64, 2048, "%d units/m", ImGuiSliderFlags_Logarithmic))
++					setScale(static_cast<DWORD>(scale));
++			}
++			close = ImGui::Button("Close menu");
++			ImGui::TextUnformatted("D-pad to move, A to select, B to close");
 +		}
 +		ImGui::End();
++		close = close || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
 +	}
-+	wasFocused = focus;
++	wasFocused = focus && !close;
++	return close;
 +}
 +#endif
 +
  void Menu::Draw() noexcept
  {
 +#ifdef TR7_WINS
-+	DrawVrComfort(m_focus);
++	if (DrawVrComfort(m_focus))
++	{
++		SetFocus(false);
++		return;
++	}
 +#endif
  	auto& modules = Hook::GetInstance().GetModules();
  
  	if (m_focus && ImGui::BeginMainMenuBar())
+@@ -151,6 +221,12 @@ void Menu::DrawMenu() noexcept
+ 
+ void Menu::SetFocus(bool focus, bool dontHide) noexcept
+ {
++#ifdef TR7_WINS
++	using SetOpen = void (WINAPI*)(DWORD);
++	static const auto setOpen = reinterpret_cast<SetOpen>(VrMenuFunction("WINS_SetVrMenuOpen"));
++	if (setOpen)
++		setOpen(focus || dontHide);
++#endif
+ 	m_focus = focus;
+ 	m_visible = focus;
+ 

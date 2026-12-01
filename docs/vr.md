@@ -68,8 +68,9 @@ and saves its settings separately.
 
 Immersive mode defaults to FXAA and a level game camera. FXAA runs in
 the headset projection pass, independent of Legend's multisample
-setting. Horizon lock removes authored pitch and roll while preserving
-yaw and the camera's position. Headset pitch and roll still apply.
+setting. Horizon lock removes authored pitch and roll at the input to
+Legend's camera builder. It preserves yaw, position and the native
+viewport scales. Headset pitch and roll still apply.
 Set `WINS_XR_ANTIALIAS=0` or `WINS_XR_HORIZON_LOCK=0` to disable either.
 
 To change those settings while playing, launch the debug menu build:
@@ -78,12 +79,18 @@ To change those settings while playing, launch the debug menu build:
 nix run .#with-menu-hook -- --vr-immersive
 ```
 
-Hold both bumpers and press View/Back to open or close the menu. Use
-the D-pad to select a control and A to toggle it. F8 and the mouse
+Hold both bumpers and press View/Back to open the menu. While it is
+open, the game and menu appear together on a virtual screen in front
+of you. Use the D-pad to select a control and A to activate it. Press
+B or choose **Close menu** to return to immersion. F8 and the mouse
 also work. The controls apply for the current run.
 
 `WINS_XR_GAME_UNITS_PER_METER` sets the scale of positional movement
-and stereo eye separation in game units. It defaults to 512.
+and stereo eye separation in game units. It defaults to 512 and can
+also be adjusted with **World scale** in the menu.
+
+VR overrides Legend's Widescreen option because its projection already
+uses the headset's field of view. Desktop launches use the saved option.
 
 Start SteamVR (with ALVR) first. In `--vr` the game appears on a flat virtual
 screen 3 m wide, 2.5 m in front of where the headset was when the session

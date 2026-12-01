@@ -77,6 +77,7 @@
           git apply ${./native/wins-openxr-immersive.patch}
           git apply ${./native/wins-openxr-resolution.patch}
           git apply ${./native/wins-openxr-comfort.patch}
+          git apply ${./native/wins-resizable-vr-mirror.patch}
           runHook postPatch
         '';
 

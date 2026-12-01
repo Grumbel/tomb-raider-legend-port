@@ -55,7 +55,8 @@ provide a tracked game camera.
 The game back buffers use the headset's recommended per-eye dimensions
 within the game's supported resolution range. Use `--resolution` to
 choose a lower internal size if needed. The OpenXR swapchains still use
-the runtime's recommendation. The game renders a symmetric frustum wide
+the runtime's recommendation. The desktop mirror starts at up to
+960×540 and can be resized independently of the headset. The game renders a symmetric frustum wide
 enough for both eyes, and the projection shader maps it into each eye's
 asymmetric FOV. Fast head motion can expose the source image's edge.
 The HUD is part of the game image and can be cropped at the edges.

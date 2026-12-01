@@ -167,12 +167,17 @@ image is already display-referred. SteamVR on Linux can create
 `GL_SRGB8_ALPHA8` and `GL_SRGB8`. It also lists `GL_RGBA8`, then
 `glGenTextures` inside `xrCreateSwapchain` raises `GL_INVALID_ENUM`
 and the call returns `XR_ERROR_RUNTIME_FAILURE`. The session therefore
-uses an sRGB swapchain. The projection draw enables
-`GL_FRAMEBUFFER_SRGB` for that format, so the write is encoded and the
-compositor's decode puts the same bytes on the panel. Legend's
+uses an sRGB swapchain. The projection draw leaves `GL_FRAMEBUFFER_SRGB` off. The shader
+writes the display byte, and encoding it again makes every ramp
+setting brighter than the same bytes in the window. Legend's
 brightness and contrast call `SetGammaRamp`. The ramp is a lookup on
 both outputs and is not written back into the game image. The lookup
 is skipped while the ramp is Direct3D's identity, `i * 257`.
+Legend builds the table as
+`(i * (brightness + 0.5) + contrast * 40) * 256`, with the sliders
+divided by 100. The slope is 1 at brightness 50 and contrast 0.
+Brightness 0 is half slope, and contrast lifts the black level by
+`contrast * 40` codes.
 SteamVR has reported a square size from that event when the size at
 session start was not square; the height is rebuilt from that startup
 aspect before the game image is asked to change.

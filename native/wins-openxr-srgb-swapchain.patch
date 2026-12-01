@@ -59,8 +59,10 @@ diff --git a/native/wins_xr.zig b/native/wins_xr.zig
 +    // SteamVR on Linux creates GL_SRGB8_ALPHA8 and GL_SRGB8. GL_RGBA8 is
 +    // listed and then rejected: glGenTextures inside the runtime raises
 +    // GL_INVALID_ENUM and xrCreateSwapchain returns XR_ERROR_RUNTIME_FAILURE.
-+    // The projection draw enables GL_FRAMEBUFFER_SRGB for the sRGB formats,
-+    // so the compositor's decode restores the display-referred bytes.
++    // The projection draw leaves GL_FRAMEBUFFER_SRGB off. The shader writes
++    // display-referred bytes, and enabling the encode lifts them: Legend's
++    // brightness 0, contrast 0 is already brighter on the panel than the
++    // same bytes in the window, and the sliders cannot reach the window.
 +    const order = [_]i64{ 0x8C43, 0x8C41, 0x8058 }; // GL_SRGB8_ALPHA8, GL_SRGB8, GL_RGBA8
 +    for (order) |want| {
 +        for (listed) |f| {
@@ -94,9 +96,9 @@ diff --git a/native/wins_xr.zig b/native/wins_xr.zig
          0x8DB9, // GL_FRAMEBUFFER_SRGB
      };
      for (caps) |cap| gl.glDisable(cap);
-+    // An sRGB swapchain is decoded by the compositor. Encoding on write
-+    // puts the display-referred shader output back on the panel.
-+    if (g_format == 0x8C43 or g_format == 0x8C41) gl.glEnable(0x8DB9);
++    // Stay off. The swapchain format is sRGB because that is what this
++    // runtime creates, but the shader output is already the display byte.
++    // Encoding it again is a brighter image at every ramp setting.
      for (0..8) |i| gl.glDisable(0x3000 + @as(host.GLenum, @intCast(i))); // GL_CLIP_DISTANCE0
      gl.glPolygonMode(0x0408, 0x1B02); // GL_FRONT_AND_BACK, GL_FILL
      gl.glColorMask(1, 1, 1, 1);

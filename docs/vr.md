@@ -126,8 +126,12 @@ authored camera settings. The headset's optical FOV comes from OpenXR.
 runtime. SteamVR ships one: `bin/vrclient.so` is i386 and exports
 `xrNegotiateLoaderRuntimeInterface`, and `steamxr_linux32.json` points
 to it. The OpenXR loader looks for `active_runtime.i686.json` first.
-When that file is missing and `active_runtime.json` links to SteamVR,
-the launcher sets `XR_RUNTIME_JSON` to the 32-bit manifest next to it.
+`active_runtime.json` and an `XR_RUNTIME_JSON` that names it both
+point at `bin/linux64/vrclient.so`, which this process cannot load.
+When that manifest sits next to `steamxr_linux32.json`, the launcher
+sets `XR_RUNTIME_JSON` to the 32-bit file itself. The library path in
+that file is relative, so the symlink in the config directory is not
+enough.
 
 `vrclient.so` links `libuuid.so.1` and looks for `libvulkan.so.1` by
 name. NixOS has no 32-bit copy of either on the default search path.

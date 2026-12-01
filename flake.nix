@@ -339,16 +339,31 @@
           export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-${pkgs32.mesa}/lib/dri}"
           export __EGL_VENDOR_LIBRARY_DIRS="''${__EGL_VENDOR_LIBRARY_DIRS:-${pkgs32.mesa}/share/glvnd/egl_vendor.d}"
           export VK_DRIVER_FILES="''${VK_DRIVER_FILES:-${pkgs32.mesa}/share/vulkan/icd.d}"
-          # winrun32 is a 32-bit process and needs a 32-bit OpenXR runtime.
-          # The loader looks for active_runtime.i686.json first; without it,
-          # use the 32-bit manifest SteamVR keeps beside its 64-bit one.
-          if [[ -n "''${WINS_XR:-}" && "$WINS_XR" != 0 && -z "''${XR_RUNTIME_JSON:-}" ]]; then
+          # winrun32 is a 32-bit process. SteamVR's active_runtime.json, and an
+          # XR_RUNTIME_JSON that names it, load bin/linux64/vrclient.so. The
+          # loader then skips the manifest (ELFCLASS64). Use steamxr_linux32.json
+          # beside that file. Its library path is relative, so the variable has
+          # to name the real manifest, not the symlink in ~/.config/openxr.
+          if [[ -n "''${WINS_XR:-}" && "$WINS_XR" != 0 ]]; then
             xr_dir="''${XDG_CONFIG_HOME:-$HOME/.config}/openxr/1"
-            if [[ ! -e "$xr_dir/active_runtime.i686.json" && -e "$xr_dir/active_runtime.json" ]]; then
-              runtime=$(realpath -e -- "$xr_dir/active_runtime.json")
-              if [[ -r "''${runtime%/*}/steamxr_linux32.json" ]]; then
-                export XR_RUNTIME_JSON="''${runtime%/*}/steamxr_linux32.json"
-              else
+            xr_manifest="''${XR_RUNTIME_JSON:-}"
+            if [[ -z "$xr_manifest" && -e "$xr_dir/active_runtime.i686.json" ]]; then
+              xr_manifest="$xr_dir/active_runtime.i686.json"
+            elif [[ -z "$xr_manifest" && -e "$xr_dir/active_runtime.json" ]]; then
+              xr_manifest="$xr_dir/active_runtime.json"
+            fi
+            if [[ -n "$xr_manifest" ]]; then
+              runtime=$(realpath -e -- "$xr_manifest" 2>/dev/null || true)
+              if [[ -n "$runtime" && -r "''${runtime%/*}/steamxr_linux32.json" ]]; then
+                case "$(basename -- "$runtime")" in
+                  steamxr_linux64.json|active_runtime.json)
+                    export XR_RUNTIME_JSON="''${runtime%/*}/steamxr_linux32.json"
+                    ;;
+                  steamxr_linux32.json)
+                    export XR_RUNTIME_JSON="$runtime"
+                    ;;
+                esac
+              elif [[ -z "''${XR_RUNTIME_JSON:-}" && ! -e "$xr_dir/active_runtime.i686.json" ]]; then
                 echo "No 32-bit OpenXR runtime found: set XR_RUNTIME_JSON or create $xr_dir/active_runtime.i686.json." >&2
               fi
             fi

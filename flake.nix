@@ -80,6 +80,7 @@
           git apply ${./native/wins-resizable-vr-mirror.patch}
           git apply ${./native/wins-openxr-camera-menu.patch}
           git apply ${./native/wins-openxr-calibrated-view.patch}
+          git apply ${./native/wins-dsound-stream-latency.patch}
           runHook postPatch
         '';
 

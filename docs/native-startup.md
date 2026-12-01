@@ -41,8 +41,9 @@ alone. The viewport and scissor follow only when they still cover the
 whole old image. When the verified Legend image still has its startup
 render-target descriptor at the old size, that descriptor is updated
 too, including the viewport rectangle SetViewport reads from it. The
-device is not reset, and this does not follow the SteamVR
-slider. A later `SetViewport` back to the old size is logged as
+device is not reset. The same resize runs when a SteamVR
+render-scale change has held one size for 12 presents. A later
+`SetViewport` back to the old size is logged as
 `viewport WxH while the presented image is WxH`.
 
 `--fullscreen` asks SDL3 to cover a monitor at its

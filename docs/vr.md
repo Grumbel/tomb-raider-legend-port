@@ -145,23 +145,20 @@ The OpenXR projection layer contains the game screen and its dark
 surroundings. Each eye uses a swapchain at the runtime's recommended
 resolution, with the eye pose and field of view sampled for that frame.
 When the runtime supports `XR_EXT_view_configuration_views_change`
-(SteamVR does), changing its render scale recreates those swapchains.
-Legend's own back buffers stay at the size chosen at startup, and the
-projection pass scales that image. On SteamVR the recreated swapchains
-have not composited: the picture breaks, the frame rate collapses, and
-the runtime can end the session. That path is not a working resolution
-change. The desktop prototype is `WINS_D3D9_RESIZE` (see
-`docs/native-startup.md`); it changes the game image itself and does
-not touch the headset swapchains.
-A burst of slider events still waits a few frames and then applies the
-latest recommendation, and the previous swapchains stay allocated for
-six more presents, because SteamVR's Vulkan compositor samples the
-last submission and faults if those images are destroyed at once.
+(SteamVR does), a render-scale change asks Legend to resize the image
+it presents. The projection swapchains stay at the size created when
+the session started, and the projection pass samples the new image
+into them. Replacing those swapchains on SteamVR breaks the picture:
+the frame rate collapses and the runtime can end the session.
+The same resize is what `WINS_D3D9_RESIZE` drives on the desktop (see
+`docs/native-startup.md`). The slider has to hold one size for 12
+presents before the game image follows it, so a drag does not rebuild
+every render target on each step.
 SteamVR has reported a square size from that event when the size at
 session start was not square; the height is rebuilt from that startup
-aspect, and the game camera's field of view is sampled again.
+aspect before the game image is asked to change.
 The log says `live projection resolution enabled` when the extension
-is available, and `resized projection eye` when a swapchain changes.
+is available, and `game image WxH -> WxH` when a resize is requested.
 
 Each present waits for the headset's next frame (`xrWaitFrame`), which
 paces the game to the headset's refresh rate. While the game presents

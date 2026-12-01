@@ -166,8 +166,11 @@ The headset and the desktop mirror show the same 8-bit image. That
 image is already display-referred. The projection swapchain is
 `GL_RGBA8` when the runtime offers it, and the projection draw leaves
 `GL_FRAMEBUFFER_SRGB` off, so the compositor is not asked to decode
-those bytes. An sRGB swapchain is the fallback, and it is what made
-the headset darker than the window on SteamVR with ALVR. A runtime
+those bytes. SteamVR lists `GL_RGBA8` and then fails
+`xrCreateSwapchain` with `XR_ERROR_RUNTIME_FAILURE`. The next listed
+format is used instead, which on SteamVR is `GL_SRGB8_ALPHA8`. That
+sRGB swapchain is what made the headset darker than the window on
+SteamVR with ALVR. A runtime
 that instead treats `GL_RGBA8` as linear and encodes it for the panel
 would look too bright. Legend's
 brightness and contrast call `SetGammaRamp`. The ramp is a lookup on

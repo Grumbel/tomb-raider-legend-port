@@ -125,25 +125,7 @@ draws. Gameplay, sound output, and the Steam edition are outside
 this verification.
 
 Run `nix build .#winrun32` from the repository root to build the
-patched loader from `external/WINS`. To build manually, replay the
-patch series in a temporary copy of `external/WINS`, with `legend_repo`
-set to the absolute path of this repository:
-
-```sh
-cp "$legend_repo/native/pe32-dll.zig" native/tr7_pe32_dll.zig
-cp "$legend_repo/native/tr7-nt-runtime.zig" native/tr7_nt_runtime.zig
-for patch in reg-open-key-w overlapped-read legend-default-setup directinput-com \
-  reg-enum-value module-filename legacy-steam-dll paint-callback \
-  additional-swapchain monitor-startup pointer-startup tr7-resource-code \
-  mixed-vertex-texturing swapchain-profile render-profile render-affinity \
-  legend-resolution thread-start-abi fullscreen legend-persistence \
-  registry-fast-write tr7-menu-hook tr7-menu-imports tr7-menu-crt \
-  tr7-nt-runtime tr7-menu-pointer virtual-query d3d9-lock-rect \
-  tr7-pointer-geometry sdl3 guest-mouse
-do
-  git apply "$legend_repo/native/wins-$patch.patch"
-done
-```
+loader from `src/`.
 
 Build `winrun32` as described below and make 32-bit SDL3 and OpenGL
 available on its host library path. For an isolated test, copy
@@ -169,13 +151,13 @@ evaluation uses upstream commit
 
 For a manual build, set `sdl3_include` to the SDL3 headers' include
 directory and `sdl3_lib` to the 32-bit SDL3 library directory. Generate
-the Zig bindings and compile `winrun32` from the patched copy:
+the Zig bindings and compile `winrun32` in `src/`:
 
 ```sh
 printf '#include <SDL3/SDL.h>\n' > sdl3.h
 zig translate-c -target x86-linux-gnu.2.39 -lc -I "$sdl3_include" \
-  sdl3.h > native/wins_sdl3_bindings.zig
-zig build-exe native/winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \
+  sdl3.h > wins_sdl3_bindings.zig
+zig build-exe winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \
   -O ReleaseFast -lc -dynamic --image-base 0x2000000 -L "$sdl3_lib" -lSDL3
 ```
 
@@ -220,17 +202,11 @@ so the process may fail after the actual unresolved call.
 The older control reached its PE entry at `0x00ee7488` and requested
 game settings from the loader's Win32 registry. Disassembly of the
 failing stack frame showed a call to the `RegOpenKeyW` import at
-`0x00efd008`, followed by an invalid return. Apply the local WINS patch
-to route this import through its existing wide-character registry
-backend with the correct i386 calling convention:
+`0x00efd008`, followed by an invalid return. WINS now routes this import through
+its existing wide-character registry backend with the correct i386
+calling convention.
 
-```sh
-git apply /path/to/tombraider-legend/native/wins-reg-open-key-w.patch
-```
-
-Apply the patch from the pinned WINS checkout before building.
-
-The patched census resolved 146 of 178 Steam imports. The older control
+The census then resolved 146 of 178 Steam imports. The older control
 passed the registry lookup, opened `BIGFILE.000`, and then spent the rest
 of the bounded run issuing reads at EOF. Disassembly shows the archive
 reader passing a real `OVERLAPPED` structure to `ReadFile`. The loader
@@ -239,14 +215,13 @@ ignores that argument and never records a byte count for
 
 ## Archive startup
 
-Apply `native/wins-overlapped-read.patch` to the same WINS checkout.
 The i386 `ReadFile` shim now completes overlapped file reads inline
 using the requested byte offset and records the status and byte count
 for `GetOverlappedResult`. Its non-overlapped path still uses the file
 cursor. [ReadFile API](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
 
 The freestanding PE regression probe failed on the registry-only
-loader (exit 2) and passed with the read patch (exit 0). It checks
+loader (exit 2) and passed with the read fix (exit 0). It checks
 the bytes, completed count, unchanged file cursor, and EOF. Build
 and run it from this project with the rebuilt WINS loader:
 
@@ -274,7 +249,7 @@ The unmodified Steam executable reached its own entry point at
 shared engine. The test ran outside Steam's compatibility-tool launch
 path. A real Steam launch through the native loader remains unverified.
 
-The separate `native/wins-legend-default-setup.patch` enables an
+A separate change enables an
 opt-in diagnostic for the older control. Set `WINS_TR7_USE_DEFAULTS=1`
 to accept the rendering settings the engine already supplied for
 setup dialog resources 101 and 102. This is a startup probe and does
@@ -284,7 +259,7 @@ DirectSound and input initialization. The input path requested
 `CLSID_DirectInput8` via `CoCreateInstance`, which WINS reported as
 unregistered.
 
-Apply `native/wins-directinput-com.patch` after the setup patch. It routes
+WINS routes
 in-process `CLSID_DirectInput8` requests for the ANSI and Unicode
 interfaces through WINS's existing DirectInput 8 implementation. The
 older executable then created and configured a mouse and keyboard.
@@ -294,14 +269,12 @@ initialization milestone. The game faulted later while enumerating
 input settings through the unresolved `RegEnumValueA` import
 at `0x00efd000`.
 
-Apply `native/wins-reg-enum-value.patch` after the wide registry patch.
-It exposes ANSI enumeration through the shared registry backend.
+WINS also exposes ANSI enumeration through the shared registry backend.
 A freestanding PE probe verified enumeration of a stored DWORD, the
 buffer-too-small result, and the end-of-enumeration result. The older
 engine passed registry enumeration and faulted later in startup.
 
-Apply `native/wins-module-filename.patch` after the DirectInput patch.
-It replaces the hard-coded executable filename with the actual path
+`GetModuleFileName` replaces the hard-coded executable filename with the actual path
 of the loaded image in Win32 form. A PE probe checked a relative launch
 and the small-buffer result. The Steam image then advanced from
 **Failed to find Steam** (exit 2) to **Failed to load Steam** (exit 3).
@@ -313,10 +286,7 @@ Steam client ships a PE32 `legacycompat/Steam.dll` containing all three.
 
 ## Loading Valve's legacy Steam DLL
 
-Copy `native/pe32-dll.zig` from this repository into the WINS checkout
-as `native/tr7_pe32_dll.zig`, then apply
-`native/wins-legacy-steam-dll.patch` after the module-filename patch.
-Set `WINS_LEGACY_STEAM_DLL` to the installed client's
+`src/tr7_pe32_dll.zig` loads this DLL. Set `WINS_LEGACY_STEAM_DLL` to the installed client's
 `legacycompat/Steam.dll` when running a staged game. For an existing
 request on disk, WINS can also use the requested path directly.
 
@@ -337,12 +307,11 @@ before invoking Valve's code. Steam-backed game startup remains open.
 
 ## Older build paint and presentation
 
-Apply `native/wins-paint-callback.patch` after the legacy DLL patch.
-It gives the i386 paint callback a correctly shaped `FillRect` entry
+WINS gives the i386 paint callback a correctly shaped `FillRect` entry
 point. The i386 USER32 backend supplies a placeholder paint DC, so
 this path reports that filling the rectangle is unsupported.
 
-With the patch, the older control kept a 2×2 native X11 window open
+With this change, the older control kept a 2×2 native X11 window open
 through a bounded run. The main thread was sampled in the original
 engine's startup message loop, sleeping for 100 ms between iterations.
 The D3D9 trace showed an unsupported `CreateAdditionalSwapChain`
@@ -352,8 +321,7 @@ rendered game frame or main menu has yet to be verified.
 
 ## Additional swap chain
 
-Apply `native/wins-additional-swapchain.patch` and rebuild WINS. It
-implements the single-buffer, windowed, non-multisampled swap chain
+WINS implements the single-buffer, windowed, non-multisampled swap chain
 needed by Legend on the existing OpenGL host. Its presentation path
 blits the chain's own back buffer to X11.
 
@@ -381,13 +349,12 @@ options), Legend creates the device with `Windowed = FALSE` and renders
 through `GetSwapChain(0)` instead of an additional swap chain. WINS
 returned `E_NOTIMPL` there, so the display stayed in an error state and
 the main loop slept in `Sleep(100)` waiting for it to recover, with no
-frame ever presented. `native/wins-implicit-swapchain.patch` returns a
+frame ever presented. WINS now returns a
 swap chain whose back buffer and `Present` are the device's own.
 
 ## Monitor and accessibility calls
 
-Apply `native/wins-monitor-startup.patch` after the swap-chain patch.
-It gives D3D9 and USER32 a consistent single-monitor identity and
+WINS gives D3D9 and USER32 a consistent single-monitor identity and
 models the StickyKeys settings in the guest process. It also prints
 the caller address when an unresolved import is invoked in diagnostic
 mode.
@@ -396,15 +363,14 @@ The caller trace documented two StickyKeys calls before device
 creation and a monitor lookup after creating the 800×600 chain. An
 i386 PE probe verified the guest settings round trip and that USER32
 and D3D9 report the same primary monitor. On the older game build,
-the patches moved startup past the previous fault and through input
+these changes moved startup past the previous fault and through input
 initialization to the first cursor-position calls in the message loop.
 [SystemParametersInfoA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa)
 [MonitorFromWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromwindow)
 
 ## Pointer input and embedded resource code
 
-Apply `native/wins-pointer-startup.patch` after the monitor patch.
-It connects `GetCursorPos` and `SetCursorPos` to the X11 root pointer
+WINS connects `GetCursorPos` and `SetCursorPos` to the X11 root pointer
 through the render thread and passes relative synthetic motion to
 the existing input backend. An i386 PE probe moved and read the pointer,
 restored its position, and presented a frame under Xvfb.
@@ -418,7 +384,6 @@ the engine. TRLAU-menu-hook has a DEP fix for the same loader routine
 at `0x004642f0`, which identifies the next compatibility change.
 No main menu was captured.
 
-Apply `native/wins-tr7-resource-code.patch` after the pointer patch.
 For the exact older executable fingerprint, it redirects two calls
 through the original embedded PE parser, then enables execution for
 the pages covering sections marked as code. These pages stay writable
@@ -434,13 +399,13 @@ fixed-function vertex path paired with a pixel shader.
 
 ## Mixed vertex and texture-stage rendering
 
-`native/wins-mixed-vertex-texturing.patch` links the existing translated
+WINS links the existing translated
 D3D9 vertex shader to the fixed-function texture-stage fragment shader.
 It shares the color and texture-coordinate semantics between both
 stages and uses the translated attribute bindings and vertex constants.
 The shader cache distinguishes each vertex program paired with a
 fixed-function texture-stage state. The earlier loader presented
-uniformly black frames. This patch produced the original frontend menu.
+uniformly black frames. This change produced the original frontend menu.
 
 ## Menu cursor
 
@@ -451,7 +416,7 @@ be smaller, and D3D9 stretches it over the client area. Every frame, the
 message loop also passes the `GetCursorPos` result to `SetCursorPos` and
 calls `mouse_event` to request a fresh `WM_MOUSEMOVE`.
 
-Apply `native/wins-guest-mouse.patch` after the SDL3 patch. It posts
+WINS posts
 SDL pointer motion, buttons and wheel input to the guest window. It
 maps coordinates through the presented frame onto the guest client
 area. `GetCursorPos` returns the last mapped position. `SetCursorPos`

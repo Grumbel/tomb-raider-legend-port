@@ -2,20 +2,11 @@
 
 ## WINS
 
-`WINS/` is a squashed Git subtree of
-[WINS](https://github.com/DannyBaanks/WINS) at revision
-`eeb035fa3bbaae4d0f301478f097bb09a7640b99`. The Nix build applies
-the Legend patches from `native/` to a build copy of the subtree.
-
-To update the upstream source, pull the desired commit into the subtree.
-
-```sh
-git subtree pull --prefix=external/WINS --squash \
-  https://github.com/DannyBaanks/WINS.git <revision>
-```
-
-Update the revision here and the version in `flake.nix`, then run
-`nix build .#winrun32` to check the patch series.
+The loader in `../src/` started as a copy of the files `winrun32.zig`
+imports from [WINS](https://github.com/DannyBaanks/WINS) at revision
+`eeb035fa3bbaae4d0f301478f097bb09a7640b99`, with the port's former
+patch series applied. It is maintained in place now. Upstream fixes
+have to be ported by hand. The MIT license is in `../src/LICENSE.WINS`.
 
 ## TRLAU menu hook
 

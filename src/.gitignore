@@ -1,0 +1,5 @@
+/wins_sdl3_bindings.zig
+/sdl3.h
+/winrun32
+/winrun32.o
+/.zig-cache/

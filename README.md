@@ -28,9 +28,9 @@ Saves go to `~/.local/state/tomb-raider-legend` and options to
 
 | Path | Contents |
 | --- | --- |
-| `flake.nix` | Builds WINS with the patch series and the launcher |
-| `native/` | Patches to WINS (`wins-*.patch`) and Legend-specific runtime code |
-| `external/WINS/` | Vendored WINS subtree |
+| `flake.nix` | Builds `winrun32` and the launcher |
+| `src/` | The `winrun32` loader: the part of WINS the port uses, with Legend's changes |
+| `native/` | PE regression probes and the menu hook's build files |
 | `external/TRLAU-menu-hook/` | Vendored [TRLAU menu hook](https://github.com/TheIndra55/TRLAU-menu-hook), built for WINS |
 | `docs/` | Findings and usage notes |
 | `prototype/`, `tools/` | Early Wine-based probes and helper scripts |

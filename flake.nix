@@ -18,80 +18,12 @@
 
       winrun32 = pkgs.stdenv.mkDerivation {
         pname = "legend-winrun32";
-        version = "eeb035f";
-        src = ./external/WINS;
-        nativeBuildInputs = [ pkgs.git pkgs.patchelf ];
+        version = "0";
+        src = ./src;
+        nativeBuildInputs = [ pkgs.patchelf ];
         dontConfigure = true;
         dontPatchELF = true;
         dontStrip = true;
-
-        patchPhase = ''
-          runHook prePatch
-          cp ${./native/pe32-dll.zig} native/tr7_pe32_dll.zig
-          cp ${./native/tr7-nt-runtime.zig} native/tr7_nt_runtime.zig
-          git apply ${./native/wins-reg-open-key-w.patch} \
-            ${./native/wins-overlapped-read.patch} \
-            ${./native/wins-legend-default-setup.patch} \
-            ${./native/wins-directinput-com.patch} \
-            ${./native/wins-reg-enum-value.patch} \
-            ${./native/wins-module-filename.patch} \
-            ${./native/wins-legacy-steam-dll.patch} \
-            ${./native/wins-paint-callback.patch} \
-            ${./native/wins-additional-swapchain.patch} \
-            ${./native/wins-monitor-startup.patch} \
-            ${./native/wins-pointer-startup.patch} \
-            ${./native/wins-tr7-resource-code.patch} \
-            ${./native/wins-mixed-vertex-texturing.patch} \
-            ${./native/wins-swapchain-profile.patch} \
-            ${./native/wins-render-profile.patch} \
-            ${./native/wins-render-affinity.patch} \
-            ${./native/wins-legend-resolution.patch} \
-            ${./native/wins-thread-start-abi.patch} \
-            ${./native/wins-fullscreen.patch} \
-            ${./native/wins-legend-persistence.patch} \
-            ${./native/wins-registry-fast-write.patch} \
-            ${./native/wins-tr7-menu-hook.patch} \
-            ${./native/wins-tr7-menu-imports.patch} \
-            ${./native/wins-tr7-menu-crt.patch} \
-            ${./native/wins-tr7-nt-runtime.patch} \
-            ${./native/wins-tr7-menu-pointer.patch} \
-            ${./native/wins-virtual-query.patch} \
-            ${./native/wins-d3d9-lock-rect.patch} \
-            ${./native/wins-tr7-pointer-geometry.patch}
-          git apply ${./native/wins-sdl3.patch}
-          git apply ${./native/wins-guest-mouse.patch}
-          git apply ${./native/wins-xinput-keep-slot0.patch}
-          git apply ${./native/wins-swapchain-trace.patch}
-          git apply ${./native/wins-stereo.patch}
-          git apply ${./native/wins-autokeys.patch}
-          git apply ${./native/wins-d3d9-buffer-objects.patch}
-          git apply ${./native/wins-d3d9-state-cache.patch}
-          git apply ${./native/wins-openxr.patch}
-          git apply ${./native/wins-show-cursor.patch}
-          git apply ${./native/wins-implicit-swapchain.patch}
-          git apply ${./native/wins-d3d9-dirty-chunks.patch}
-          git apply ${./native/wins-openxr-projection.patch}
-          git apply ${./native/wins-openxr-stereo.patch}
-          git apply ${./native/wins-stereo-same-frame.patch}
-          git apply ${./native/wins-tr7-vr-camera.patch}
-          git apply ${./native/wins-openxr-immersive.patch}
-          git apply ${./native/wins-openxr-resolution.patch}
-          git apply ${./native/wins-openxr-comfort.patch}
-          git apply ${./native/wins-resizable-vr-mirror.patch}
-          git apply ${./native/wins-openxr-camera-menu.patch}
-          git apply ${./native/wins-openxr-calibrated-view.patch}
-          git apply ${./native/wins-dsound-stream-latency.patch}
-          git apply ${./native/wins-openxr-live-resolution.patch}
-          git apply ${./native/wins-stereo-scene-scale.patch}
-          git apply ${./native/wins-openxr-resize-settle.patch}
-          git apply ${./native/wins-d3d9-live-resize.patch}
-          git apply ${./native/wins-openxr-game-resize.patch}
-          git apply ${./native/wins-openxr-level-origin.patch}
-          git apply ${./native/wins-d3d9-gamma-ramp.patch}
-          git apply ${./native/wins-openxr-swapchain-format.patch}
-          git apply ${./native/wins-openxr-srgb-swapchain.patch}
-          runHook postPatch
-        '';
 
         buildPhase = ''
           runHook preBuild
@@ -101,8 +33,8 @@
           export ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local"
           printf '#include <SDL3/SDL.h>\n' > sdl3.h
           ./zig/zig translate-c -target x86-linux-gnu.2.39 -lc \
-            -I ${pkgs32.sdl3.dev}/include sdl3.h > native/wins_sdl3_bindings.zig
-          ./zig/zig build-exe native/winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \
+            -I ${pkgs32.sdl3.dev}/include sdl3.h > wins_sdl3_bindings.zig
+          ./zig/zig build-exe winrun32.zig -target x86-linux-gnu.2.39 -mcpu=i386 \
             -O ReleaseFast -lc -dynamic --image-base 0x2000000 \
             -L ${pkgs32.sdl3.lib}/lib -lSDL3
           runHook postBuild

@@ -31,7 +31,7 @@ that the game ignores. `timeout` then ends only the launcher script and
 leaves winrun32 running.
 
 The log names the renderer, for example `AMD Radeon RX 6700 (radeonsi…)`.
-`WINS_AUTOKEYS` (`native/wins-autokeys.patch`) presses keys on a
+`WINS_AUTOKEYS` presses keys on a
 schedule, since the offscreen driver has no keyboard. Items are
 separated by commas. `TIME:KEY` presses KEY TIME seconds after the
 window opened, and `TIME:KEY:COUNT:INTERVAL` repeats it. KEY is an SDL
@@ -61,8 +61,7 @@ the guest. Before it, both threads spun on one core for each of the
 
 In the first Bolivia sample the GL draw calls alone took 7.5 µs each.
 Every draw passed its vertices and indices as client-side arrays, so
-the driver copied them on every call. `native/wins-d3d9-buffer-objects.patch`
-mirrors each vertex and index buffer in a GL buffer object. `Lock`
+the driver copied them on every call. WINS now mirrors each vertex and index buffer in a GL buffer object. `Lock`
 marks the written bytes dirty, and a draw uploads only the dirty
 bytes it reads. Many locks cover the whole buffer while the game writes
 a few vertices, so uploading the whole range made the intro 20 times
@@ -73,7 +72,7 @@ only from either end, so a draw that read a slice from its middle
 uploaded that slice again on every draw until the next `Lock`. In the
 plane flashback (the autosave after the opening) that came to 108 MiB a
 frame, and the game ran at 6–10 FPS on the desktop as well as in the
-headset. `native/wins-d3d9-dirty-chunks.patch` tracks dirty bytes in
+headset. WINS now tracks dirty bytes in
 1 KiB chunks with one bit each, so every written chunk is uploaded once.
 The profiler's `cache:` line reports the upload volume per frame; if it
 is far above what the game can plausibly write, suspect this again.
@@ -84,7 +83,7 @@ average 9) the same scene ran at 25 FPS with buffer objects, with 20 ms
 of handoff, and at 13 FPS with client arrays (`WINS_D3D9_CLIENT_ARRAYS=1`).
 Compare variants back to back in the same conditions.
 
-`native/wins-d3d9-state-cache.patch` keeps the GL state the render
+A state cache keeps the GL state the render
 thread last set: bound framebuffer, viewport, render states, program,
 textures, sampler objects (which replace per-draw `glTexParameteri`),
 buffer bindings and attribute pointers. Each program keeps a copy of the
@@ -124,14 +123,11 @@ frame, about 2.5 ms is the game's own work and 1.5 ms the handoff.
 
 The port uses a small part of WINS: the i386 PE loader, the Win32 calls
 Legend imports, D3D9 on OpenGL, DirectInput, XInput and DirectSound.
-About 34 patches keep that part working for Legend. Extracting only
-those parts into a self-contained project would end the patch series
-and allow the D3D9 layer to be restructured freely, for example around
-a command queue. The cost is losing upstream WINS fixes. Rewriting in
-C would gain little: the Zig code already works, and the hard work is
-in the Win32 and D3D9 behaviour, not the language. A reasonable time to
-extract is when the command-queue rewrite starts, because that touches
-most of the D3D9 code anyway.
+That part, 27 Zig files, now lives in `src/`, copied from upstream
+`eeb035fa3bbaae4d0f301478f097bb09a7640b99` with the former 63-patch
+series applied. Owning the code lets the D3D9 layer be restructured
+freely, for example around a command queue. The cost is that upstream
+WINS fixes have to be ported by hand.
 
 ## OpenGL or Vulkan
 

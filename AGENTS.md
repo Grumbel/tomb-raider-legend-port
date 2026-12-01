@@ -17,28 +17,15 @@ Linux under the WINS PE loader. See `README.md` for the layout and
   display.
 - Stay on OpenGL for rendering. Vulkan was considered and rejected
   (`docs/performance.md`).
-- Moving the WINS code the port uses into this repository is allowed
-  when it helps, for example when a change would touch most of the D3D9
-  translator. Until then, change WINS through patches.
 
-## WINS patch workflow
+## Loader source
 
-`external/WINS/` is an unmodified upstream subtree. All changes are
-`native/wins-*.patch` files that `flake.nix` applies in order in
-`patchPhase`. To change WINS:
+`src/` holds `winrun32` and the parts of WINS it uses (MIT, see
+`src/LICENSE.WINS`), copied from upstream and edited directly. There is
+no patch series. `git add` new files before `nix build`: the flake sees
+only tracked files.
 
-1. Copy `external/WINS` into the scratchpad, `git init` it, commit, and
-   apply the patches in flake order (copy `native/pe32-dll.zig` to
-   `native/tr7_pe32_dll.zig` and `native/tr7-nt-runtime.zig` to
-   `native/tr7_nt_runtime.zig` first). Commit again as the base.
-2. Edit there. For a new patch, `git diff` the result into
-   `native/wins-<topic>.patch` and add it to the end of the list in
-   `flake.nix`. When you change an existing patch, regenerate the
-   patches that come after it if they no longer apply.
-3. `git add` new patches before `nix build`: the flake sees only
-   tracked files.
-
-The WINS code is Zig 0.16, compiled for `x86-linux-gnu` (i386).
+The code is Zig 0.16, compiled for `x86-linux-gnu` (i386).
 `winrun32` is a 32-bit process, so every library it loads must be
 32-bit (`pkgsi686Linux`) and appear in its rpath in `flake.nix`.
 On i386, Zig lays out `u64` and `f64` in extern structs with 4-byte
@@ -47,15 +34,15 @@ alignment, as C does.
 ## Build and run
 
 ```sh
-nix build .#winrun32          # checks that the patch series applies and builds
+nix build .#winrun32          # builds the loader
 nix run                       # launcher, default game location
 ```
 
-Main code (after patching): `native/wins_d3d9.zig` (D3D9 COM layer),
-`native/wins_d3d9_gl.zig` (GL renderer on the render thread),
-`native/wins_d3d9_shader.zig` (shader translation), `native/wins_gl.zig`
+Main code: `src/wins_d3d9.zig` (D3D9 COM layer),
+`src/wins_d3d9_gl.zig` (GL renderer on the render thread),
+`src/wins_d3d9_shader.zig` (shader translation), `src/wins_gl.zig`
 (SDL3 window, GL context, render-thread job hand-off),
-`native/winrun32.zig` (loader entry and environment variables).
+`src/winrun32.zig` (loader entry and environment variables).
 
 All GL calls run on the process main thread. Guest threads hand work
 over with `host.run(job, ctx)`.

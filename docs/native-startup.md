@@ -31,6 +31,20 @@ The game defaults to 800×600. Use `--resolution WIDTHxHEIGHT` to set
 its rendering resolution. The loader accepts widths from
 640 to 4096 and heights from 480 to 4096.
 
+`WINS_D3D9_RESIZE=<frame>:<WIDTHxHEIGHT>` is a desktop prototype of
+changing that resolution after startup. After that many presents it
+resizes the image that was just presented (the additional swap chain,
+once that image is at least 64×64 on both axes) and the default-pool
+color and depth surfaces that are that size or an exact 1/2, 1/4, 1/8
+or 1/16 copy. Legend's implicit device buffer stays 2×2 and is left
+alone. The viewport and scissor follow only when they still cover the
+whole old image. When the verified Legend image still has its startup
+render-target descriptor at the old size, that descriptor is updated
+too, including the viewport rectangle SetViewport reads from it. The
+device is not reset, and this does not follow the SteamVR
+slider. A later `SetViewport` back to the old size is logged as
+`viewport WxH while the presented image is WxH`.
+
 `--fullscreen` asks SDL3 to cover a monitor at its
 current display mode. The game scales to fit and keeps its aspect ratio.
 Use `--resolution` with `--fullscreen` to change the internal render size.

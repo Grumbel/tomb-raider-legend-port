@@ -145,12 +145,17 @@ The OpenXR projection layer contains the game screen and its dark
 surroundings. Each eye uses a swapchain at the runtime's recommended
 resolution, with the eye pose and field of view sampled for that frame.
 When the runtime supports `XR_EXT_view_configuration_views_change`
-(SteamVR does), changing its render scale recreates those swapchains
-without restarting the game. Legend's own back buffers stay at the
-size chosen at startup, and the projection pass scales that image.
-A burst of slider events waits a few frames and then applies the
-latest recommendation. The previous swapchains stay allocated for six
-more presents, because SteamVR's Vulkan compositor still samples the
+(SteamVR does), changing its render scale recreates those swapchains.
+Legend's own back buffers stay at the size chosen at startup, and the
+projection pass scales that image. On SteamVR the recreated swapchains
+have not composited: the picture breaks, the frame rate collapses, and
+the runtime can end the session. That path is not a working resolution
+change. The desktop prototype is `WINS_D3D9_RESIZE` (see
+`docs/native-startup.md`); it changes the game image itself and does
+not touch the headset swapchains.
+A burst of slider events still waits a few frames and then applies the
+latest recommendation, and the previous swapchains stay allocated for
+six more presents, because SteamVR's Vulkan compositor samples the
 last submission and faults if those images are destroyed at once.
 SteamVR has reported a square size from that event when the size at
 session start was not square; the height is rebuilt from that startup

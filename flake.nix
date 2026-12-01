@@ -89,6 +89,7 @@
           git apply ${./native/wins-openxr-level-origin.patch}
           git apply ${./native/wins-d3d9-gamma-ramp.patch}
           git apply ${./native/wins-openxr-swapchain-format.patch}
+          git apply ${./native/wins-openxr-srgb-swapchain.patch}
           runHook postPatch
         '';
 

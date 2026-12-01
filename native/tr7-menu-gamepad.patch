@@ -1,5 +1,5 @@
 diff --git a/src/menu/Menu.cpp b/src/menu/Menu.cpp
-index 2dc0649..2eb3a90 100644
+index 2dc0649..ec5a092 100644
 --- a/src/menu/Menu.cpp
 +++ b/src/menu/Menu.cpp
 @@ -3,6 +3,7 @@
@@ -47,11 +47,13 @@ index 2dc0649..2eb3a90 100644
  }
  
  void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
-@@ -106,8 +121,75 @@ void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+@@ -106,6 +121,72 @@ void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
  	}
  }
  
 +#ifdef TR7_WINS
++static bool s_vrComfortNeedsFocus = false;
++
 +static FARPROC VrMenuFunction(const char* name)
 +{
 +	static const auto kernel = GetModuleHandleA("kernel32.dll");
@@ -67,7 +69,6 @@ index 2dc0649..2eb3a90 100644
 +	static const auto getScale = reinterpret_cast<GetFlags>(VrMenuFunction("WINS_GetVrWorldScale"));
 +	static const auto setScale = reinterpret_cast<SetFlags>(VrMenuFunction("WINS_SetVrWorldScale"));
 +	bool close = false;
-+	static bool wasFocused = false;
 +	if (getFlags && setFlags && focus)
 +	{
 +		const auto viewport = ImGui::GetMainViewport();
@@ -79,13 +80,19 @@ index 2dc0649..2eb3a90 100644
 +		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fontSize * 0.55f, fontSize * 0.45f));
 +		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(fontSize * 0.40f, fontSize * 0.25f));
 +		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(fontSize * 0.55f, fontSize * 0.35f));
-+		if (!wasFocused)
++		if (s_vrComfortNeedsFocus)
 +			ImGui::SetNextWindowFocus();
-+		if (ImGui::Begin("VR comfort", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings))
++		if (ImGui::Begin("VR comfort", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
 +		{
 +			const DWORD flags = getFlags();
 +			bool horizon = (flags & 1) != 0;
 +			bool antialias = (flags & 2) != 0;
++			if (s_vrComfortNeedsFocus)
++			{
++				ImGui::SetKeyboardFocusHere();
++				ImGui::SetNavCursorVisible(true);
++				s_vrComfortNeedsFocus = false;
++			}
 +			const bool changedHorizon = ImGui::Checkbox("Lock game camera to horizon", &horizon);
 +			const bool changedAntialias = ImGui::Checkbox("Anti-aliasing (FXAA)", &antialias);
 +			if (changedHorizon || changedAntialias)
@@ -106,28 +113,33 @@ index 2dc0649..2eb3a90 100644
 +		ImGui::PopFont();
 +		close = close || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
 +	}
-+	wasFocused = focus && !close;
 +	return close;
 +}
 +#endif
 +
  void Menu::Draw() noexcept
  {
-+#ifdef TR7_WINS
-+	if (DrawVrComfort(m_focus))
-+	{
-+		SetFocus(false);
-+		return;
-+	}
-+#endif
  	auto& modules = Hook::GetInstance().GetModules();
+@@ -129,6 +210,13 @@ void Menu::Draw() noexcept
+ 	{
+ 		mod->OnDraw();
+ 	}
++
++#ifdef TR7_WINS
++	// Other debug windows can take focus when they first appear. Submit the
++	// VR panel last so its opening focus request wins on the same frame.
++	if (DrawVrComfort(m_focus))
++		SetFocus(false);
++#endif
+ }
  
- 	if (m_focus && ImGui::BeginMainMenuBar())
-@@ -151,6 +233,12 @@ void Menu::DrawMenu() noexcept
+ void Menu::DrawMenu() noexcept
+@@ -151,6 +239,13 @@ void Menu::DrawMenu() noexcept
  
  void Menu::SetFocus(bool focus, bool dontHide) noexcept
  {
 +#ifdef TR7_WINS
++	s_vrComfortNeedsFocus = focus && !m_focus;
 +	using SetOpen = void (WINAPI*)(DWORD);
 +	static const auto setOpen = reinterpret_cast<SetOpen>(VrMenuFunction("WINS_SetVrMenuOpen"));
 +	if (setOpen)

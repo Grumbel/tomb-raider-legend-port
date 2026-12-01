@@ -83,6 +83,7 @@
           git apply ${./native/wins-dsound-stream-latency.patch}
           git apply ${./native/wins-openxr-live-resolution.patch}
           git apply ${./native/wins-stereo-scene-scale.patch}
+          git apply ${./native/wins-openxr-resize-settle.patch}
           runHook postPatch
         '';
 

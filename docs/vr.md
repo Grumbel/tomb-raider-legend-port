@@ -148,6 +148,13 @@ When the runtime supports `XR_EXT_view_configuration_views_change`
 (SteamVR does), changing its render scale recreates those swapchains
 without restarting the game. Legend's own back buffers stay at the
 size chosen at startup, and the projection pass scales that image.
+A burst of slider events waits a few frames and then applies the
+latest recommendation. The previous swapchains stay allocated for six
+more presents, because SteamVR's Vulkan compositor still samples the
+last submission and faults if those images are destroyed at once.
+SteamVR has reported a square size from that event when the size at
+session start was not square; the height is rebuilt from that startup
+aspect, and the game camera's field of view is sampled again.
 The log says `live projection resolution enabled` when the extension
 is available, and `resized projection eye` when a swapchain changes.
 

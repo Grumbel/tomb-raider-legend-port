@@ -1,8 +1,16 @@
 diff --git a/src/menu/Menu.cpp b/src/menu/Menu.cpp
-index 2dc0649..f6e53b8 100644
+index 2dc0649..2eb3a90 100644
 --- a/src/menu/Menu.cpp
 +++ b/src/menu/Menu.cpp
-@@ -19,6 +19,10 @@ Menu::Menu() : PCInternalResource()
+@@ -3,6 +3,7 @@
+ #include <imgui_impl_win32.h>
+ 
+ #include <MinHook.h>
++#include <cfloat>
+ 
+ #include "Menu.h"
+ #include "render/RenderContext.h"
+@@ -19,6 +20,10 @@ Menu::Menu() : PCInternalResource()
  {
  	ImGui::CreateContext();
  
@@ -13,7 +21,7 @@ index 2dc0649..f6e53b8 100644
  	// We can do this since we always create the menu after D3D_Init
  	ImGui_ImplWin32_Init(cdc::PCDeviceManager::GetInstance()->GetWindow());
  
-@@ -80,6 +84,15 @@ void Menu::OnPresent()
+@@ -80,6 +85,15 @@ void Menu::OnPresent()
  
  	ImGui::NewFrame();
  
@@ -29,7 +37,7 @@ index 2dc0649..f6e53b8 100644
  	// Draw the menu
  	if (m_visible)
  	{
-@@ -90,7 +103,8 @@ void Menu::OnPresent()
+@@ -90,7 +104,8 @@ void Menu::OnPresent()
  	ImGui::EndFrame();
  
  	ImGui::Render();
@@ -39,7 +47,7 @@ index 2dc0649..f6e53b8 100644
  }
  
  void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
-@@ -106,8 +120,64 @@ void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+@@ -106,8 +121,75 @@ void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
  	}
  }
  
@@ -62,11 +70,18 @@ index 2dc0649..f6e53b8 100644
 +	static bool wasFocused = false;
 +	if (getFlags && setFlags && focus)
 +	{
-+		const auto center = ImGui::GetMainViewport()->GetCenter();
-+		ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
++		const auto viewport = ImGui::GetMainViewport();
++		const float shortSide = viewport->Size.x < viewport->Size.y ? viewport->Size.x : viewport->Size.y;
++		const float fontSize = shortSide < 580.0f ? 18.0f : shortSide * 0.031f;
++		ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
++		ImGui::SetNextWindowSize(ImVec2(shortSide * 0.82f, 0.0f), ImGuiCond_Always);
++		ImGui::PushFont(nullptr, fontSize);
++		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fontSize * 0.55f, fontSize * 0.45f));
++		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(fontSize * 0.40f, fontSize * 0.25f));
++		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(fontSize * 0.55f, fontSize * 0.35f));
 +		if (!wasFocused)
 +			ImGui::SetNextWindowFocus();
-+		if (ImGui::Begin("VR comfort", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
++		if (ImGui::Begin("VR comfort", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings))
 +		{
 +			const DWORD flags = getFlags();
 +			bool horizon = (flags & 1) != 0;
@@ -78,13 +93,17 @@ index 2dc0649..f6e53b8 100644
 +			if (getScale && setScale)
 +			{
 +				int scale = static_cast<int>(getScale());
-+				if (ImGui::SliderInt("World scale", &scale, 64, 2048, "%d units/m", ImGuiSliderFlags_Logarithmic))
++				ImGui::TextUnformatted("World scale");
++				ImGui::SetNextItemWidth(-FLT_MIN);
++				if (ImGui::SliderInt("##WorldScale", &scale, 64, 2048, "%d units/m", ImGuiSliderFlags_Logarithmic))
 +					setScale(static_cast<DWORD>(scale));
 +			}
 +			close = ImGui::Button("Close menu");
-+			ImGui::TextUnformatted("D-pad to move, A to select, B to close");
++			ImGui::TextWrapped("D-pad to move, A to select, B to close");
 +		}
 +		ImGui::End();
++		ImGui::PopStyleVar(3);
++		ImGui::PopFont();
 +		close = close || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
 +	}
 +	wasFocused = focus && !close;
@@ -104,7 +123,7 @@ index 2dc0649..f6e53b8 100644
  	auto& modules = Hook::GetInstance().GetModules();
  
  	if (m_focus && ImGui::BeginMainMenuBar())
-@@ -151,6 +221,12 @@ void Menu::DrawMenu() noexcept
+@@ -151,6 +233,12 @@ void Menu::DrawMenu() noexcept
  
  void Menu::SetFocus(bool focus, bool dontHide) noexcept
  {

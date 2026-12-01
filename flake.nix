@@ -79,6 +79,7 @@
           git apply ${./native/wins-openxr-comfort.patch}
           git apply ${./native/wins-resizable-vr-mirror.patch}
           git apply ${./native/wins-openxr-camera-menu.patch}
+          git apply ${./native/wins-openxr-calibrated-view.patch}
           runHook postPatch
         '';
 

@@ -58,7 +58,9 @@ choose a lower internal size if needed. The OpenXR swapchains still use
 the runtime's recommendation. The desktop mirror starts at up to
 960×540 and can be resized independently of the headset. The game renders a symmetric frustum wide
 enough for both eyes, and the projection shader maps it into each eye's
-asymmetric FOV. Fast head motion can expose the source image's edge.
+asymmetric FOV using Legend's native viewport calibration. The game
+camera samples the headset pose for the frame being submitted. Fast
+head motion can expose the source image's edge.
 The HUD is part of the game image and can be cropped at the edges.
 
 Immersive mode reports the headset render size to Legend's graphics
@@ -81,7 +83,8 @@ nix run .#with-menu-hook -- --vr-immersive
 
 Hold both bumpers and press View/Back to open the menu. While it is
 open, the game and menu appear together on a virtual screen in front
-of you. Use the D-pad to select a control and A to activate it. Press
+of you. Its text scales with the render size. Use the D-pad to select
+a control and A to activate it. Press
 B or choose **Close menu** to return to immersion. F8 and the mouse
 also work. The controls apply for the current run.
 

@@ -86,6 +86,7 @@
           git apply ${./native/wins-openxr-resize-settle.patch}
           git apply ${./native/wins-d3d9-live-resize.patch}
           git apply ${./native/wins-openxr-game-resize.patch}
+          git apply ${./native/wins-openxr-level-origin.patch}
           runHook postPatch
         '';
 

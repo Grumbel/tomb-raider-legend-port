@@ -1,0 +1,118 @@
+--- a/native/wins_xr.zig
++++ b/native/wins_xr.zig
+@@ -172,7 +172,31 @@
+             a[0] * b[1] - a[1] * b[0],
+         };
+     }
++
++    /// Heading about OpenXR +Y. Pitch and roll are removed. A gaze nearly
++    /// straight up or down takes its heading from the right vector.
++    fn yawOnly(q: Quaternion) Quaternion {
++        const forward = q.rotate(.{ .x = 0, .y = 0, .z = -1 });
++        const horizontal = @sqrt(forward.x * forward.x + forward.z * forward.z);
++        const yaw = if (horizontal < 0.0001) blk: {
++            const right = q.rotate(.{ .x = 1, .y = 0, .z = 0 });
++            break :blk std.math.atan2(-right.z, right.x);
++        } else std.math.atan2(-forward.x, -forward.z);
++        return axisAngle(0, 1, 0, yaw);
++    }
+ };
++
++fn axisAngle(ax: f32, ay: f32, az: f32, radians: f32) Quaternion {
++    const s = @sin(radians * 0.5);
++    return .{ .x = ax * s, .y = ay * s, .z = az * s, .w = @cos(radians * 0.5) };
++}
++
++/// Orientation that `sampleCamera` treats as the neutral head pose.
++/// Horizon lock keeps the captured pose and uses only its yaw, so a
++/// capture taken while looking up or down does not tilt the level image.
++fn trackingReference(orientation: Quaternion, lock_horizon: bool) Quaternion {
++    return if (lock_horizon) orientation.yawOnly() else orientation;
++}
+ pub const Vector3 = extern struct { x: f32 = 0, y: f32 = 0, z: f32 = 0 };
+ const Pose = extern struct { orientation: Quaternion = .{}, position: Vector3 = .{} };
+ const ReferenceSpaceCreateInfo = extern struct {
+@@ -706,7 +730,8 @@
+                 g_origin_position_valid = true;
+             }
+             const origin = g_head_origin.?;
+-            var camera: GameCamera = .{ .rotation = origin.orientation.inverse().mul(head.orientation) };
++            const origin_orientation = trackingReference(origin.orientation, horizonLocked());
++            var camera: GameCamera = .{ .rotation = origin_orientation.inverse().mul(head.orientation) };
+             if (g_immersive) {
+                 g_game_projection = null;
+                 if (g_headset_lens == null) g_headset_lens = locateHeadsetLens(g_camera_time);
+@@ -734,7 +759,7 @@
+                 }
+                 if (g_camera) |last| camera.translation = last.translation;
+                 if (position_valid) {
+-                    const offset = origin.orientation.inverse().rotate(.{
++                    const offset = origin_orientation.inverse().rotate(.{
+                         .x = head.position.x - origin.position.x,
+                         .y = head.position.y - origin.position.y,
+                         .z = head.position.z - origin.position.z,
+@@ -1540,3 +1565,64 @@
+     try std.testing.expect(!gameResizeReady(game_resize_settle, true));
+     try std.testing.expect(gameResizeReady(game_resize_settle, false));
+ }
++
++test "horizon lock uses only the captured pose's yaw" {
++    const deg: f32 = std.math.pi / 180.0;
++    const pitch20 = axisAngle(1, 0, 0, 20 * deg);
++    const yaw10 = axisAngle(0, 1, 0, 10 * deg);
++    const yaw80 = axisAngle(0, 1, 0, 80 * deg);
++    // Natural look: yaw after a local pitch.
++    const origin = yaw10.mul(pitch20);
++    const locked = trackingReference(origin, true);
++    const unlocked = trackingReference(origin, false);
++
++    const Measure = struct {
++        const scale: f32 = std.math.pi / 180.0;
++        fn pitch(q: Quaternion) f32 {
++            const f = q.rotate(.{ .x = 0, .y = 0, .z = -1 });
++            return std.math.atan2(f.y, @sqrt(f.x * f.x + f.z * f.z)) / scale;
++        }
++        fn yaw(q: Quaternion) f32 {
++            const f = q.rotate(.{ .x = 0, .y = 0, .z = -1 });
++            return std.math.atan2(-f.x, -f.z) / scale;
++        }
++        fn roll(q: Quaternion) f32 {
++            const right = q.rotate(.{ .x = 1, .y = 0, .z = 0 });
++            return std.math.asin(@min(@max(right.y, -1), 1)) / scale;
++        }
++    };
++
++    try std.testing.expectApproxEqAbs(Measure.pitch(locked), 0, 0.05);
++    try std.testing.expectApproxEqAbs(Measure.yaw(locked), 10, 0.05);
++    try std.testing.expectApproxEqAbs(Measure.roll(locked), 0, 0.05);
++    try std.testing.expectApproxEqAbs(unlocked.x, origin.x, 0.00001);
++    try std.testing.expectApproxEqAbs(unlocked.w, origin.w, 0.00001);
++
++    // Level head, 70° left of the captured heading. The pitched origin
++    // used whole tips this to about -6.7° pitch and -18.7° roll.
++    const level_left = yaw80;
++    const tipped = origin.inverse().mul(level_left);
++    const level = locked.inverse().mul(level_left);
++    try std.testing.expectApproxEqAbs(Measure.pitch(tipped), -6.72, 0.05);
++    try std.testing.expectApproxEqAbs(Measure.roll(tipped), -18.75, 0.05);
++    try std.testing.expectApproxEqAbs(Measure.pitch(level), 0, 0.05);
++    try std.testing.expectApproxEqAbs(Measure.roll(level), 0, 0.05);
++    try std.testing.expectApproxEqAbs(Measure.yaw(level), 70, 0.05);
++
++    // Still looking along the captured gaze: the image center keeps that pitch.
++    const same = locked.inverse().mul(origin);
++    try std.testing.expectApproxEqAbs(Measure.pitch(same), 20, 0.05);
++    try std.testing.expectApproxEqAbs(Measure.yaw(same), 0, 0.05);
++
++    const composed = locked.mul(level);
++    const want = level_left.rotate(.{ .x = 0, .y = 0, .z = -1 });
++    const got = composed.rotate(.{ .x = 0, .y = 0, .z = -1 });
++    try std.testing.expectApproxEqAbs(got.x, want.x, 0.0001);
++    try std.testing.expectApproxEqAbs(got.y, want.y, 0.0001);
++    try std.testing.expectApproxEqAbs(got.z, want.z, 0.0001);
++
++    // Near vertical: heading comes from the right vector.
++    const up = yaw10.mul(axisAngle(1, 0, 0, 89 * deg));
++    try std.testing.expectApproxEqAbs(Measure.yaw(up.yawOnly()), 10, 0.05);
++    try std.testing.expectApproxEqAbs(Measure.pitch(up.yawOnly()), 0, 0.05);
++}

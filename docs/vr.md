@@ -72,7 +72,10 @@ Immersive mode defaults to FXAA and a level game camera. FXAA runs in
 the headset projection pass, independent of Legend's multisample
 setting. Horizon lock removes authored pitch and roll at the input to
 Legend's camera builder. It preserves yaw, position and the native
-viewport scales. Headset pitch and roll still apply.
+viewport scales. Headset pitch and roll still apply. The first valid
+pose is stored as captured. While the lock is on, the reference
+orientation is that pose's yaw about OpenXR's up axis, so a capture
+taken while the headset was pitched stays level as you look around.
 Set `WINS_XR_ANTIALIAS=0` or `WINS_XR_HORIZON_LOCK=0` to disable either.
 
 To change those settings while playing, launch the debug menu build:
@@ -204,7 +207,10 @@ which also works for positions scaled by the CPU.
 Legend draws part of the scene into a 400×300 target and composites it,
 so scaled copies of the scene get the same clip-space shift. Glow and
 other effects that read back a previous frame use each eye's own
-render targets.
+render targets. That previous frame was drawn for the previous head
+pose. Scenes that blend it over the current image, such as parts of
+Bolivia, show a faint copy lagging the head by a frame or two. The
+copy is already in the game image that the desktop mirror shows.
 
 ## Plan
 

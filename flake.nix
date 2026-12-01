@@ -81,6 +81,8 @@
           git apply ${./native/wins-openxr-camera-menu.patch}
           git apply ${./native/wins-openxr-calibrated-view.patch}
           git apply ${./native/wins-dsound-stream-latency.patch}
+          git apply ${./native/wins-openxr-live-resolution.patch}
+          git apply ${./native/wins-stereo-scene-scale.patch}
           runHook postPatch
         '';
 

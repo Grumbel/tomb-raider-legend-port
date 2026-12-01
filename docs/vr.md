@@ -144,6 +144,12 @@ under XWayland. If OpenXR cannot start, the log says why
 The OpenXR projection layer contains the game screen and its dark
 surroundings. Each eye uses a swapchain at the runtime's recommended
 resolution, with the eye pose and field of view sampled for that frame.
+When the runtime supports `XR_EXT_view_configuration_views_change`
+(SteamVR does), changing its render scale recreates those swapchains
+without restarting the game. Legend's own back buffers stay at the
+size chosen at startup, and the projection pass scales that image.
+The log says `live projection resolution enabled` when the extension
+is available, and `resized projection eye` when a swapchain changes.
 
 Each present waits for the headset's next frame (`xrWaitFrame`), which
 paces the game to the headset's refresh rate. While the game presents
@@ -171,8 +177,10 @@ plane:
 - draws without a depth test (HUD, menus, full-screen passes)
 - vertices with `w == 1` (orthographic passes)
 - pretransformed (`XYZRHW`) vertices
-- draws into targets whose aspect ratio differs from the presented
-  image, such as shadow maps and reflections
+- draws into targets that are not the presented image or an
+  integer 1/2, 1/4, 1/8 or 1/16 copy of it, such as the fixed
+  256, 512 and 1024 shadow maps. Aspect ratio is not enough:
+  those maps are square, and so is a headset eye
 - vertices on the near plane
 
 Legend transforms some geometry into view space on the CPU and draws it

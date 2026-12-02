@@ -33,7 +33,7 @@ static void ShutdownArchive()
 	{
 		// The game expects an MSVC scalar deleting destructor. Restore its
 		// archive and destroy the MinGW objects within the module that owns them.
-		*(cdc::FileSystem**)0x10E58BC = s_originalFileSystem;
+		*(cdc::FileSystem**)GET_ADDRESS(0x10E58BC, 0x83888C, 0x9CE278) = s_originalFileSystem;
 		delete s_multiFileSystem;
 		delete s_hookFileSystem;
 		s_multiFileSystem = nullptr;
@@ -89,10 +89,11 @@ ModLoader::ModLoader()
 {
 #if defined(TR7_WINS)
 	// Only install the archive wrapper if its matching teardown is active.
-	if (MH_CreateHook((void*)0x45C6D0, ShutdownArchive, (void**)&s_ShutdownArchive) == MH_OK &&
-		MH_EnableHook((void*)0x45C6D0) == MH_OK)
+	const auto shutdownArchive = (void*)GET_ADDRESS(0x45C6D0, 0x45F610, 0x000000);
+	if (MH_CreateHook(shutdownArchive, ShutdownArchive, (void**)&s_ShutdownArchive) == MH_OK &&
+		MH_EnableHook(shutdownArchive) == MH_OK)
 	{
-		MH_CreateHook((void*)0x45C670, InitArchive, (void**)&s_InitArchive);
+		MH_CreateHook((void*)GET_ADDRESS(0x45C670, 0x45F5B0, 0x473840), InitArchive, (void**)&s_InitArchive);
 	}
 #elif !defined(TR8)
 	MH_CreateHook((void*)GET_ADDRESS(0x45C670, 0x45F5B0, 0x473840), InitArchive, (void**)&s_InitArchive);

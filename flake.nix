@@ -59,8 +59,9 @@
       };
 
       mingw32 = pkgs.pkgsCross.mingw32;
-      menuHook = mingw32.stdenv.mkDerivation {
-        pname = "tr7-menu-hook";
+      # The menu hook's upstream builds one module per game.
+      menuHookFor = { game, module }: mingw32.stdenv.mkDerivation {
+        pname = "tr7-menu-hook-${pkgs.lib.toLower game}";
         version = "3892806";
         src = ./external/TRLAU-menu-hook;
         patches = [ ./native/tr7-menu-gamepad.patch ];
@@ -68,13 +69,15 @@
         dontConfigure = true;
         dontStrip = true;
         enableParallelBuilding = true;
-        makeFlags = [ "-f" "${./native/tr7-menu-hook.mk}" ];
+        makeFlags = [ "-f" "${./native/tr7-menu-hook.mk}" "GAME=${game}" "TARGET=${module}" ];
         installPhase = ''
           runHook preInstall
-          install -Dm644 TR7-Menu-Hook.asi "$out/lib/TR7-Menu-Hook.asi"
+          install -Dm644 ${module} "$out/lib/${module}"
           runHook postInstall
         '';
       };
+      menuHook = menuHookFor { game = "TR7"; module = "TR7-Menu-Hook.asi"; };
+      menuHookAnniversary = menuHookFor { game = "TRAE"; module = "TRAE-Menu-Hook.asi"; };
 
       # Keep the 32-bit libdecor plugin independent of the desktop's GTK
       # module and pixbuf loader paths, which can point to 64-bit libraries.
@@ -338,6 +341,9 @@
                                           with headset rotation.
             --fov DEGREES                Override the game camera's reference
                                           horizontal FOV (35-120 degrees).
+            --menu-hook PATH             Load a WINS build of TRAE-Menu-Hook.asi
+                                          (nix build .#menu-hook-anniversary).
+                                          Press F8 to toggle menu focus.
             -h, --help                   Show this help and exit.
             --                           End option parsing.
 
@@ -349,6 +355,18 @@
           Saves are stored under ''${XDG_STATE_HOME:-$HOME/.local/state}/tomb-raider-anniversary.
           HELP
                 exit 0
+                ;;
+              --menu-hook)
+                if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then
+                  printf 'Expected a module path after --menu-hook.\n%s\n' "$usage" >&2
+                  exit 2
+                fi
+                if ! WINS_TR7_MENU_HOOK=$(realpath -e -- "$2") || [[ ! -f "$WINS_TR7_MENU_HOOK" || ! -r "$WINS_TR7_MENU_HOOK" ]]; then
+                  printf 'Cannot read menu-hook module: %s\n' "$2" >&2
+                  exit 1
+                fi
+                export WINS_TR7_MENU_HOOK
+                shift 2
                 ;;
               --fullscreen)
                 export WINS_FULLSCREEN=1
@@ -443,13 +461,21 @@
           exec ${legend}/bin/tomb-raider-legend --menu-hook "${menuHook}/lib/TR7-Menu-Hook.asi" "$@"
         '';
       };
+      anniversaryWithMenuHook = pkgs.writeShellApplication {
+        name = "tomb-raider-anniversary-with-menu-hook";
+        text = ''
+          exec ${anniversary}/bin/tomb-raider-anniversary --menu-hook "${menuHookAnniversary}/lib/TRAE-Menu-Hook.asi" "$@"
+        '';
+      };
     in
     {
       packages.${system} = {
         default = legend;
         inherit winrun32;
         menu-hook = menuHook;
+        menu-hook-anniversary = menuHookAnniversary;
         with-menu-hook = withMenuHook;
+        anniversary-with-menu-hook = anniversaryWithMenuHook;
         inherit anniversary;
       };
       apps.${system} = {
@@ -467,6 +493,11 @@
           type = "app";
           program = "${withMenuHook}/bin/tomb-raider-legend-with-menu-hook";
           meta.description = "Run Legend 1.2 with the vendored TR7 menu hook build";
+        };
+        anniversary-with-menu-hook = {
+          type = "app";
+          program = "${anniversaryWithMenuHook}/bin/tomb-raider-anniversary-with-menu-hook";
+          meta.description = "Run Anniversary with the vendored TRAE menu hook build";
         };
       };
     };

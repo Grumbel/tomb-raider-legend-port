@@ -66,6 +66,26 @@ registry value under the game's own key, so the mode does not matter.
 Head tracking and immersive VR install their hooks, but they have only
 been tested with a headset on Legend.
 
+## Menu hook
+
+TRLAU-menu-hook supports Anniversary upstream as its TRAE target. The
+flake builds it from the same vendored source with `GAME=TRAE`:
+
+```sh
+nix run .#anniversary-with-menu-hook
+nix build .#menu-hook-anniversary   # result/lib/TRAE-Menu-Hook.asi
+```
+
+The WINS additions were generic apart from one: the archive teardown
+wrapper in `ModLoader.cpp` hooked Legend's `InitArchive` (0x45c670) and
+`ShutdownArchive` (0x45c6d0) at fixed addresses. It now takes them from
+`GET_ADDRESS`. Anniversary's are 0x45f5b0 and 0x45f610. Its
+`ShutdownArchive` also skips the second release when both file-system
+pointers are the same, which does not change the wrapper. Anniversary
+has no TLS directory, and it calls `GetStartupInfoA` like Legend, so the
+loader starts the hook the same way. F8 opens the overlay over Peru
+gameplay.
+
 ## Setup dialog and fullscreen
 
 Before every start, Anniversary sets its rendering settings to
@@ -98,4 +118,3 @@ Measured with the offscreen driver on the RX 6700 at 1280x720:
 Not done yet:
 
 - Head tracking and immersive VR tested with a headset.
-- A WINS build of the menu hook's TRAE target.

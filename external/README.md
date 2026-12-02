@@ -43,7 +43,11 @@ builds and passes the same module to WINS directly from the Nix store.
 nix run .#with-menu-hook -- "/path/to/game"
 ```
 
-Press F8 to toggle the overlay once Legend is running. The Nix build
+`nix build .#menu-hook-anniversary` builds the TRAE target as
+`TRAE-Menu-Hook.asi`, and `nix run .#anniversary-with-menu-hook` runs
+Anniversary with it.
+
+Press F8 to toggle the overlay once the game is running. The Nix build
 uses Dear ImGui's in-process clipboard and draws its own cursor. WINS
 forwards SDL3 pointer events while the overlay has focus. The build
 omits Dear ImGui's optional DPI, DWM and Windows IME helpers.

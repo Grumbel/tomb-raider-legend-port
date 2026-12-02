@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 
-CPPFLAGS += -DTR7 -DTR7_WINS -DNDEBUG
+# GAME selects the upstream target: TR7 (Legend) or TRAE (Anniversary).
+GAME ?= TR7
+TARGET ?= TR7-Menu-Hook.asi
+
+CPPFLAGS += -D$(GAME) -DTR7_WINS -DNDEBUG
 CPPFLAGS += -DIMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS
 CPPFLAGS += -DIMGUI_IMPL_WIN32_DISABLE_OPTIONAL_HELPERS -DIMGUI_IMPL_WIN32_DISABLE_IME_MESSAGES
 CPPFLAGS += -D__int8=char -D__int16=short -D__int32=int
@@ -17,7 +21,7 @@ cpp_sources += vendor/imgui/backends/imgui_impl_win32.cpp vendor/imgui/backends/
 c_sources := $(wildcard vendor/minhook/src/*.c) vendor/minhook/src/hde/hde32.c
 objects := $(patsubst %.cpp,%.o,$(cpp_sources)) $(patsubst %.c,%.o,$(c_sources))
 
-TR7-Menu-Hook.asi: $(objects)
+$(TARGET): $(objects)
 	$(CXX) $(LDFLAGS) -shared -static -Wl,--no-insert-timestamp -o $@ $^ $(LDLIBS)
 
 $(objects): | .windows-headers

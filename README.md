@@ -33,9 +33,9 @@ nix run .#anniversary -- --fov 90 --vr    # same camera and VR options as Legend
 ```
 
 It keeps saves and options in `tomb-raider-anniversary` directories.
-The virtual screen (`--vr`) and the FOV override work. Head tracking
-and immersive VR share Legend's hooks but are untested with a headset,
-and the menu hook is Legend-only for now. See
+The virtual screen (`--vr`), the FOV override and the menu hook
+(`nix run .#anniversary-with-menu-hook`) work. Head tracking and
+immersive VR share Legend's hooks but are untested with a headset. See
 [Anniversary](docs/anniversary.md).
 
 ## Layout

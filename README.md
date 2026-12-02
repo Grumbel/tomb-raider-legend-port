@@ -24,6 +24,18 @@ nix run . -- --vr-immersive               # headset projection and tracking
 Saves go to `~/.local/state/tomb-raider-legend` and options to
 `~/.config/tomb-raider-legend`.
 
+*Tomb Raider: Anniversary* (2007) uses the same engine and runs too:
+
+```sh
+nix run .#anniversary                     # default install location
+nix run .#anniversary -- --fullscreen --resolution 1920x1080
+```
+
+It keeps saves and options in `tomb-raider-anniversary` directories.
+The virtual screen (`--vr`) works. Immersive VR, the FOV override and
+the menu hook are Legend-only for now. See
+[Anniversary](docs/anniversary.md).
+
 ## Layout
 
 | Path | Contents |
@@ -46,6 +58,8 @@ Saves go to `~/.local/state/tomb-raider-legend` and options to
 - [Stereo 3D and VR](docs/vr.md): side-by-side stereo, a virtual
   screen in an OpenXR headset, and immersive third-person play
   through ALVR or SteamVR.
+- [Anniversary](docs/anniversary.md): what Anniversary needs on top
+  of Legend.
 - [Vendored sources](external/README.md): WINS and the menu hook,
   their revisions and how to build them.
 

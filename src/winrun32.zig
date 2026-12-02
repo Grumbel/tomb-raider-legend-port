@@ -2661,14 +2661,15 @@ fn winNormPathZ(path: ?[*:0]const u8, buf: []u8) ?[:0]const u8 {
     if (s.len >= 2 and std.ascii.isAlphabetic(s[0]) and s[1] == ':') {
         s = if (s.len == 2) "/" else s[2..];
     }
-    if (getenv("WINS_TR7_STATE_DIR")) |state| {
-        const docs = "/My Documents/Tomb Raider - Legend";
+    if (getenv("WINS_TR7_STATE_DIR")) |state| for (tr7_games) |game| {
+        // Without SHGetFolderLocation the games fall back to "\My Documents".
+        const docs = game.docs_dir;
         if (s.len >= docs.len and std.ascii.eqlIgnoreCase(s[0..docs.len], docs) and
             (s.len == docs.len or s[docs.len] == '/'))
         {
             return std.fmt.bufPrintZ(buf, "{s}{s}", .{ std.mem.span(state), s[docs.len..] }) catch null;
         }
-    }
+    };
     if (s.len == 0 or s.len >= buf.len) return null;
     @memcpy(buf[0..s.len], s);
     buf[s.len] = 0;
@@ -5747,6 +5748,23 @@ fn LoadCursorA(hInstance: usize, lpCursorName: ?[*:0]const u8) callconv(W) usize
     return 0x10002;
 }
 
+fn LoadIconW(hInstance: usize, lpIconName: ?[*:0]const u16) callconv(W) usize {
+    _ = hInstance; _ = lpIconName;
+    return 0x10001;
+}
+
+fn LoadCursorW(hInstance: usize, lpCursorName: ?[*:0]const u16) callconv(W) usize {
+    _ = hInstance; _ = lpCursorName;
+    return 0x10002;
+}
+
+/// The host window owns pointer confinement (relative mode while the game
+/// has focus), so the guest's clip rectangle is accepted and not applied.
+fn ClipCursor(lpRect: ?*const anyopaque) callconv(W) i32 {
+    _ = lpRect;
+    return 1;
+}
+
 /// Windows keeps a display counter (0 with a mouse attached): ShowCursor adds
 /// or subtracts 1 and returns the new value. Legend hides the cursor with
 /// `while (ShowCursor(FALSE) >= 0) {}`, which spins forever unless the count
@@ -5801,11 +5819,23 @@ fn EnumDisplayDevicesA(lpDevice: ?*anyopaque, iDevNum: u32, lpDisplayDevice: ?*a
 }
 
 fn MessageBoxA(hWnd: usize, lpText: ?[*:0]const u8, lpCaption: ?[*:0]const u8, uType: u32) callconv(W) i32 {
+    return messageBox(hWnd, lpText, lpCaption, uType, @returnAddress());
+}
+
+fn messageBox(hWnd: usize, lpText: ?[*:0]const u8, lpCaption: ?[*:0]const u8, uType: u32, caller: usize) i32 {
     _ = hWnd; _ = uType;
     const t = if (lpText) |x| std.mem.sliceTo(x, 0) else "Message";
     const c = if (lpCaption) |x| std.mem.sliceTo(x, 0) else "Info";
-    std.debug.print("[WINS:MessageBoxA] [{s}] {s}\n", .{ c, t });
+    std.debug.print("[WINS:MessageBox] [{s}] {s} (caller 0x{x})\n", .{ c, t, caller });
     return 1; // IDOK
+}
+
+fn MessageBoxW(hWnd: usize, lpText: ?[*:0]const u16, lpCaption: ?[*:0]const u16, uType: u32) callconv(W) i32 {
+    var text_buf: [512]u8 = undefined;
+    var caption_buf: [512]u8 = undefined;
+    const t = wideToUtf8Z(lpText, &text_buf) orelse "Message";
+    const c = wideToUtf8Z(lpCaption, &caption_buf) orelse "Info";
+    return messageBox(hWnd, t.ptr, c.ptr, uType, @returnAddress());
 }
 
 fn GetAsyncKeyState(vKey: i32) callconv(W) i16 {
@@ -5878,6 +5908,13 @@ fn CoTaskMemAlloc(cb: usize) callconv(W) ?*anyopaque {
     return HeapAlloc(0, 0, cb);
 }
 
+/// No COM servers run out of process here, so there is no security to set up.
+fn CoInitializeSecurity(sd: ?*anyopaque, auth_count: i32, auth_services: ?*anyopaque, reserved1: ?*anyopaque, authn_level: u32, imp_level: u32, auth_list: ?*anyopaque, capabilities: u32, reserved3: ?*anyopaque) callconv(W) i32 {
+    _ = sd; _ = auth_count; _ = auth_services; _ = reserved1; _ = authn_level;
+    _ = imp_level; _ = auth_list; _ = capabilities; _ = reserved3;
+    return 0; // S_OK
+}
+
 fn CoTaskMemFree(pv: ?*anyopaque) callconv(W) void {
     _ = HeapFree(0, 0, pv);
 }
@@ -5927,6 +5964,9 @@ fn LegendDefaultSetup(instance: usize, template: usize, parent: usize, callback:
     _ = callback;
     _ = parameter;
     if (template != 101 and template != 102) return 0;
+    if (tr7_game) |game| if (game.settings_fullscreen) |flag| {
+        @as(*volatile u8, @ptrFromInt(flag)).* = 0;
+    };
     std.debug.print("[WINS:TR7] Accepted existing rendering settings for setup template {d}\n", .{template});
     return 1;
 }
@@ -6363,7 +6403,65 @@ fn IsProcessorFeaturePresent(ProcessorFeature: u32) callconv(W) i32 {
 }
 
 // Global Diagnostic Fallback for Unimplemented APIs
-const tr7_make_pe_handle: *const fn ([*]u8, *Tr7PeHandle) callconv(.c) i32 = @ptrFromInt(0x004642f0);
+/// The supported executables of the Crystal Dynamics engine, each identified
+/// by its size and SHA-256. The addresses match TRLAU-menu-hook's GET_ADDRESS
+/// table for TR7 (Legend) and TRAE (Anniversary).
+const Tr7Game = struct {
+    name: []const u8,
+    file_size: usize,
+    sha256: []const u8,
+    /// MakePeHandle, the parser for the PE modules embedded in the archives.
+    make_pe_handle: usize,
+    /// The two calls to MakePeHandle, as image offsets.
+    make_pe_handle_calls: [2]usize,
+    /// The immediates of the default 800x600 mode, as image offsets.
+    width_imm: usize,
+    height_imm: usize,
+    /// The fullscreen flag in the setup dialog's copy of the rendering
+    /// settings, which the game copies back when the dialog returns OK, or
+    /// null to leave it alone.
+    settings_fullscreen: ?usize,
+    /// Legend's camera, VR and FOV hooks have no Anniversary addresses yet.
+    camera_hooks: bool,
+    /// The save folder, which WINS_TR7_STATE_DIR replaces.
+    docs_dir: []const u8,
+};
+
+const tr7_games = [_]Tr7Game{
+    .{
+        .name = "Legend",
+        .file_size = 13668352,
+        .sha256 = "561622f44955e63f721ae07d9caff1fa6a79fe645e785cbf4bea0b96e2fa393e",
+        .make_pe_handle = 0x004642f0,
+        .make_pe_handle_calls = .{ 0x000643e1, 0x0006455d },
+        .width_imm = 0x469c,
+        .height_imm = 0x46a6,
+        .settings_fullscreen = null,
+        .camera_hooks = true,
+        .docs_dir = "/My Documents/Tomb Raider - Legend",
+    },
+    .{
+        .name = "Anniversary",
+        .file_size = 4646416,
+        .sha256 = "2d06721da8dca05cf2fa06a21de09cedb86f661f7697daa94fd4d026b2baf06c",
+        .make_pe_handle = 0x00467e60,
+        .make_pe_handle_calls = .{ 0x00067f51, 0x000680cd },
+        .width_imm = 0x492c,
+        .height_imm = 0x4936,
+        // Anniversary forces fullscreen before every setup dialog, and
+        // fullscreen needs a mode ID that only the dialog's own procedure
+        // picks. The default ID 0 matches no enumerated mode, so without
+        // the dialog the game reports "Failed to initialize Direct3D" and
+        // shows the dialog again, forever. The host window does fullscreen
+        // itself (WINS_FULLSCREEN), so accept the dialog as windowed.
+        .settings_fullscreen = 0x0067ba18,
+        .camera_hooks = false,
+        .docs_dir = "/My Documents/Eidos/Tomb Raider - Anniversary",
+    },
+};
+
+/// The detected game, set before the guest runs.
+pub var tr7_game: ?*const Tr7Game = null;
 
 const Tr7PeHandle = extern struct {
     header: [*]const u8,
@@ -6373,7 +6471,8 @@ const Tr7PeHandle = extern struct {
 };
 
 fn tr7MakeExecutable(image: [*]u8, handle: *Tr7PeHandle) callconv(.c) i32 {
-    const result = tr7_make_pe_handle(image, handle);
+    const make_pe_handle: *const fn ([*]u8, *Tr7PeHandle) callconv(.c) i32 = @ptrFromInt(tr7_game.?.make_pe_handle);
+    const result = make_pe_handle(image, handle);
     if (result != 0 or handle.first_relocation == 0) return result;
 
     const count = std.mem.readInt(u16, handle.header[6..8], .little);
@@ -6414,12 +6513,13 @@ fn patchTr7Resolution(image: []u8) void {
 }
 
 fn setTr7Resolution(image: []u8, width: u32, height: u32) void {
+    const game = tr7_game.?;
     // Legend's fullscreen path uses the adapter mode instead of the
     // windowed defaults. Report the same render size for both paths.
     if (@import("wins_xr.zig").immersiveRequested()) d3d9.setDisplaySize(width, height);
     // Change the defaults before the game allocates its back buffer and viewport.
-    std.mem.writeInt(u32, image[0x469c..][0..4], width, .little);
-    std.mem.writeInt(u32, image[0x46a6..][0..4], height, .little);
+    std.mem.writeInt(u32, image[game.width_imm..][0..4], width, .little);
+    std.mem.writeInt(u32, image[game.height_imm..][0..4], height, .little);
     std.debug.print("[WINS:TR7] Requested render resolution {d}x{d}\n", .{ width, height });
 }
 
@@ -6428,19 +6528,31 @@ fn parseTr7Dimension(digits: []const u8) ?u32 {
     return std.fmt.parseInt(u32, digits, 10) catch null;
 }
 
-fn patchTr7Image(file: []const u8, image: []u8) void {
-    if (file.len != 13668352) return;
+fn detectTr7Game(file: []const u8) ?*const Tr7Game {
     var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(file, &digest, .{});
-    const expected = comptime blk: {
-        var out: [32]u8 = undefined;
-        _ = std.fmt.hexToBytes(&out, "561622f44955e63f721ae07d9caff1fa6a79fe645e785cbf4bea0b96e2fa393e") catch unreachable;
-        break :blk out;
-    };
-    if (!std.mem.eql(u8, &digest, &expected)) return;
-    extra_dlls_mod.tr7_vr_widescreen_override = @import("wins_xr.zig").requested();
+    var hashed = false;
+    for (&tr7_games) |*game| {
+        if (file.len != game.file_size) continue;
+        if (!hashed) std.crypto.hash.sha2.Sha256.hash(file, &digest, .{});
+        hashed = true;
+        var expected: [32]u8 = undefined;
+        _ = std.fmt.hexToBytes(&expected, game.sha256) catch unreachable;
+        if (std.mem.eql(u8, &digest, &expected)) return game;
+    }
+    return null;
+}
+
+fn patchTr7Image(file: []const u8, image: []u8) void {
+    const game = detectTr7Game(file) orelse return;
+    tr7_game = game;
+    std.debug.print("[WINS:TR7] Detected Tomb Raider: {s}\n", .{game.name});
+    if (game.camera_hooks) {
+        extra_dlls_mod.tr7_vr_widescreen_override = @import("wins_xr.zig").requested();
+    } else if (@import("wins_xr.zig").immersiveRequested()) {
+        std.debug.print("[WINS:TR7] {s} has no camera hooks for immersive VR\n", .{game.name});
+    }
     patchTr7Resolution(image);
-    @import("wins_tr7_camera.zig").install(image);
+    if (game.camera_hooks) @import("wins_tr7_camera.zig").install(image);
     if (getenv("WINS_TR7_MENU_HOOK")) |raw| {
         const path = std.mem.sliceTo(raw, 0);
         const hook = mapTr7MenuHook(path) catch |err| {
@@ -6450,7 +6562,7 @@ fn patchTr7Image(file: []const u8, image: []u8) void {
         if (hook.image.tls) |tls| tls.setIndex(TR7_MENU_HOOK_TLS_INDEX);
         tr7_menu_hook = hook;
     }
-    for ([_]usize{ 0x000643e1, 0x0006455d }) |rva| {
+    for (game.make_pe_handle_calls) |rva| {
         const operand = image[rva + 1 ..][0..4];
         const next = 0x00400000 + rva + 5;
         const displacement = @intFromPtr(&tr7MakeExecutable) -% next;
@@ -6707,6 +6819,10 @@ fn resolveImport(dll: []const u8, name: []const u8) ?*const anyopaque {
         if (std.mem.eql(u8, name, "GetSystemMetrics")) return @ptrCast(&GetSystemMetrics);
         if (std.mem.eql(u8, name, "LoadIconA")) return @ptrCast(&LoadIconA);
         if (std.mem.eql(u8, name, "LoadCursorA")) return @ptrCast(&LoadCursorA);
+        if (std.mem.eql(u8, name, "LoadIconW")) return @ptrCast(&LoadIconW);
+        if (std.mem.eql(u8, name, "LoadCursorW")) return @ptrCast(&LoadCursorW);
+        if (std.mem.eql(u8, name, "ClipCursor")) return @ptrCast(&ClipCursor);
+        if (std.mem.eql(u8, name, "MessageBoxW")) return @ptrCast(&MessageBoxW);
         if (std.mem.eql(u8, name, "ShowCursor")) return @ptrCast(&ShowCursor);
         if (std.mem.eql(u8, name, "SetCursor")) return @ptrCast(&SetCursor);
         if (std.mem.eql(u8, name, "GetDoubleClickTime")) return @ptrCast(&GetDoubleClickTime);
@@ -6795,6 +6911,7 @@ fn resolveImport(dll: []const u8, name: []const u8) ?*const anyopaque {
     } else if (std.ascii.eqlIgnoreCase(dll, "ole32.dll") or std.ascii.eqlIgnoreCase(dll, "ole32")) {
         if (std.mem.eql(u8, name, "CoInitialize")) return @ptrCast(&CoInitialize);
         if (std.mem.eql(u8, name, "CoInitializeEx")) return @ptrCast(&CoInitializeEx);
+        if (std.mem.eql(u8, name, "CoInitializeSecurity")) return @ptrCast(&CoInitializeSecurity);
         if (std.mem.eql(u8, name, "CoUninitialize")) return @ptrCast(&CoUninitialize);
         if (std.mem.eql(u8, name, "CoFreeUnusedLibraries")) return @ptrCast(&CoFreeUnusedLibraries);
         if (std.mem.eql(u8, name, "CoCreateInstance")) return @ptrCast(&CoCreateInstance);

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 {
-  description = "Run Tomb Raider: Legend 1.2 on Linux with the native WINS loader";
+  description = "Run Tomb Raider: Legend 1.2 and Anniversary on Linux with the native WINS loader";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
@@ -81,6 +81,51 @@
       legendDecorations = pkgs.runCommand "legend-libdecor-plugins" {} ''
         mkdir -p "$out"
         ln -s ${pkgs32.libdecor}/lib/libdecor/plugins-1/libdecor-cairo.so "$out/"
+      '';
+
+      # GL drivers and the OpenXR runtime for the 32-bit loader, shared by the
+      # launchers.
+      hostEnvironment = ''
+        # WINS submits GL calls on its own render thread. Mesa's GL
+        # marshalling adds costly client-array uploads to this path.
+        export mesa_glthread="''${mesa_glthread-false}"
+        # Use the Mesa built against winrun32's glibc. The system's
+        # /run/opengl-driver-32 follows the NixOS channel and can need a
+        # newer glibc than this flake's (Mesa 26.3 needs GLIBC_2.43), which
+        # makes every EGL/GLX/Vulkan driver fail to load.
+        export LD_LIBRARY_PATH="${pkgs32.mesa}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-${pkgs32.mesa}/lib/dri}"
+        export __EGL_VENDOR_LIBRARY_DIRS="''${__EGL_VENDOR_LIBRARY_DIRS:-${pkgs32.mesa}/share/glvnd/egl_vendor.d}"
+        export VK_DRIVER_FILES="''${VK_DRIVER_FILES:-${pkgs32.mesa}/share/vulkan/icd.d}"
+        # winrun32 is a 32-bit process. SteamVR's active_runtime.json, and an
+        # XR_RUNTIME_JSON that names it, load bin/linux64/vrclient.so. The
+        # loader then skips the manifest (ELFCLASS64). Use steamxr_linux32.json
+        # beside that file. Its library path is relative, so the variable has
+        # to name the real manifest, not the symlink in ~/.config/openxr.
+        if [[ -n "''${WINS_XR:-}" && "$WINS_XR" != 0 ]]; then
+          xr_dir="''${XDG_CONFIG_HOME:-$HOME/.config}/openxr/1"
+          xr_manifest="''${XR_RUNTIME_JSON:-}"
+          if [[ -z "$xr_manifest" && -e "$xr_dir/active_runtime.i686.json" ]]; then
+            xr_manifest="$xr_dir/active_runtime.i686.json"
+          elif [[ -z "$xr_manifest" && -e "$xr_dir/active_runtime.json" ]]; then
+            xr_manifest="$xr_dir/active_runtime.json"
+          fi
+          if [[ -n "$xr_manifest" ]]; then
+            runtime=$(realpath -e -- "$xr_manifest" 2>/dev/null || true)
+            if [[ -n "$runtime" && -r "''${runtime%/*}/steamxr_linux32.json" ]]; then
+              case "$(basename -- "$runtime")" in
+                steamxr_linux64.json|active_runtime.json)
+                  export XR_RUNTIME_JSON="''${runtime%/*}/steamxr_linux32.json"
+                  ;;
+                steamxr_linux32.json)
+                  export XR_RUNTIME_JSON="$runtime"
+                  ;;
+              esac
+            elif [[ -z "''${XR_RUNTIME_JSON:-}" && ! -e "$xr_dir/active_runtime.i686.json" ]]; then
+              echo "No 32-bit OpenXR runtime found: set XR_RUNTIME_JSON or create $xr_dir/active_runtime.i686.json." >&2
+            fi
+          fi
+        fi
       '';
 
       legend = pkgs.writeShellApplication {
@@ -262,47 +307,113 @@
           # slot available so a gamepad attached later can still be selected.
           export WINS_XINPUT_KEEP_SLOT0="''${WINS_XINPUT_KEEP_SLOT0-1}"
           export LIBDECOR_PLUGIN_DIR="''${LIBDECOR_PLUGIN_DIR:-${legendDecorations}}"
-          # WINS submits GL calls on its own render thread. Mesa's GL
-          # marshalling adds costly client-array uploads to this path.
-          export mesa_glthread="''${mesa_glthread-false}"
-          # Use the Mesa built against winrun32's glibc. The system's
-          # /run/opengl-driver-32 follows the NixOS channel and can need a
-          # newer glibc than this flake's (Mesa 26.3 needs GLIBC_2.43), which
-          # makes every EGL/GLX/Vulkan driver fail to load.
-          export LD_LIBRARY_PATH="${pkgs32.mesa}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          export LIBGL_DRIVERS_PATH="''${LIBGL_DRIVERS_PATH:-${pkgs32.mesa}/lib/dri}"
-          export __EGL_VENDOR_LIBRARY_DIRS="''${__EGL_VENDOR_LIBRARY_DIRS:-${pkgs32.mesa}/share/glvnd/egl_vendor.d}"
-          export VK_DRIVER_FILES="''${VK_DRIVER_FILES:-${pkgs32.mesa}/share/vulkan/icd.d}"
-          # winrun32 is a 32-bit process. SteamVR's active_runtime.json, and an
-          # XR_RUNTIME_JSON that names it, load bin/linux64/vrclient.so. The
-          # loader then skips the manifest (ELFCLASS64). Use steamxr_linux32.json
-          # beside that file. Its library path is relative, so the variable has
-          # to name the real manifest, not the symlink in ~/.config/openxr.
-          if [[ -n "''${WINS_XR:-}" && "$WINS_XR" != 0 ]]; then
-            xr_dir="''${XDG_CONFIG_HOME:-$HOME/.config}/openxr/1"
-            xr_manifest="''${XR_RUNTIME_JSON:-}"
-            if [[ -z "$xr_manifest" && -e "$xr_dir/active_runtime.i686.json" ]]; then
-              xr_manifest="$xr_dir/active_runtime.i686.json"
-            elif [[ -z "$xr_manifest" && -e "$xr_dir/active_runtime.json" ]]; then
-              xr_manifest="$xr_dir/active_runtime.json"
-            fi
-            if [[ -n "$xr_manifest" ]]; then
-              runtime=$(realpath -e -- "$xr_manifest" 2>/dev/null || true)
-              if [[ -n "$runtime" && -r "''${runtime%/*}/steamxr_linux32.json" ]]; then
-                case "$(basename -- "$runtime")" in
-                  steamxr_linux64.json|active_runtime.json)
-                    export XR_RUNTIME_JSON="''${runtime%/*}/steamxr_linux32.json"
-                    ;;
-                  steamxr_linux32.json)
-                    export XR_RUNTIME_JSON="$runtime"
-                    ;;
-                esac
-              elif [[ -z "''${XR_RUNTIME_JSON:-}" && ! -e "$xr_dir/active_runtime.i686.json" ]]; then
-                echo "No 32-bit OpenXR runtime found: set XR_RUNTIME_JSON or create $xr_dir/active_runtime.i686.json." >&2
-              fi
-            fi
-          fi
+          ${hostEnvironment}
           ${winrun32}/bin/winrun32 --run --ignore-missing-imports "$stage/trl.exe"
+        '';
+      };
+      anniversary = pkgs.writeShellApplication {
+        name = "tomb-raider-anniversary";
+        runtimeInputs = [ pkgs.coreutils ];
+        text = ''
+          usage='Usage: tomb-raider-anniversary [OPTIONS] [GAME_DIRECTORY]'
+          while (( $# )); do
+            case "$1" in
+              -h|--help)
+                cat <<'HELP'
+          Usage: tomb-raider-anniversary [OPTIONS] [GAME_DIRECTORY]
+
+          Run the Tomb Raider: Anniversary PC release on Linux using WINS
+          and SDL3 on Wayland or X11.
+
+          Options:
+            --fullscreen                 Cover the monitor at its current mode.
+            --resolution WIDTHxHEIGHT    Set the internal render resolution.
+                                          Default: 800x600. Width: 640-4096.
+                                          Height: 480-4096.
+            --vr                         Show a stereo virtual screen in an OpenXR
+                                          headset. Set WINS_STEREO=0 for mono.
+            -h, --help                   Show this help and exit.
+            --                           End option parsing.
+
+          GAME_DIRECTORY must contain tra.exe, binkw32.dll and the original
+          game data. If omitted, it defaults to:
+            ~/games/TombRaiderAnniversary/drive_c/Program Files/Tomb Raider - Anniversary
+
+          Options are stored under ''${XDG_CONFIG_HOME:-$HOME/.config}/tomb-raider-anniversary.
+          Saves are stored under ''${XDG_STATE_HOME:-$HOME/.local/state}/tomb-raider-anniversary.
+          HELP
+                exit 0
+                ;;
+              --fullscreen)
+                export WINS_FULLSCREEN=1
+                shift
+                ;;
+              --vr)
+                export WINS_XR=1
+                export WINS_STEREO="''${WINS_STEREO-parallel}"
+                shift
+                ;;
+              --resolution)
+                if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then
+                  printf 'Expected WIDTHxHEIGHT after --resolution.\n%s\n' "$usage" >&2
+                  exit 2
+                fi
+                export WINS_TR7_RESOLUTION="$2"
+                shift 2
+                ;;
+              --) shift; break ;;
+              -*) printf 'Unknown option: %s\n%s\n' "$1" "$usage" >&2; exit 2 ;;
+              *) break ;;
+            esac
+          done
+          if (( $# > 1 )); then
+            printf 'Expected at most one game directory.\n%s\n' "$usage" >&2
+            exit 2
+          fi
+
+          game="''${1:-$HOME/games/TombRaiderAnniversary/drive_c/Program Files/Tomb Raider - Anniversary}"
+          if ! game=$(realpath -e -- "$game") || [[ ! -d "$game" ]]; then
+            echo 'Pass the directory of the Anniversary installation.' >&2
+            exit 1
+          fi
+          if [[ ! -r "$game/tra.exe" || ! -r "$game/binkw32.dll" ]]; then
+            echo "tra.exe or binkw32.dll is missing in $game" >&2
+            exit 1
+          fi
+          read -r digest _ < <(sha256sum < "$game/tra.exe")
+          if [[ "$digest" != 2d06721da8dca05cf2fa06a21de09cedb86f661f7697daa94fd4d026b2baf06c ]]; then
+            echo 'This launcher requires the Anniversary executable it was tested with.' >&2
+            exit 1
+          fi
+
+          config="''${XDG_CONFIG_HOME:-$HOME/.config}/tomb-raider-anniversary"
+          state="''${XDG_STATE_HOME:-$HOME/.local/state}/tomb-raider-anniversary"
+          mkdir -p -- "$config" "$state"
+          export WINS_TR7_STATE_DIR LOCALAPPDATA
+          WINS_TR7_STATE_DIR=$(realpath -e -- "$state")
+          LOCALAPPDATA=$(realpath -e -- "$config")
+
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          for index in $(seq -w 0 26); do
+            asset="bigfile.0$index"
+            if [[ ! -r "$game/$asset" ]]; then
+              echo "$asset is missing in $game" >&2
+              exit 1
+            fi
+            ln -s -- "$game/$asset" "$stage/$asset"
+          done
+          cp -- "$game/tra.exe" "$game/binkw32.dll" "$stage/"
+          shopt -s nullglob
+          for movie in "$game"/*.bik; do
+            ln -s -- "$movie" "$stage/"
+          done
+
+          export WINS_TR7_USE_DEFAULTS=1
+          export WINS_XINPUT_KEEP_SLOT0="''${WINS_XINPUT_KEEP_SLOT0-1}"
+          export LIBDECOR_PLUGIN_DIR="''${LIBDECOR_PLUGIN_DIR:-${legendDecorations}}"
+          ${hostEnvironment}
+          ${winrun32}/bin/winrun32 --run --ignore-missing-imports "$stage/tra.exe"
         '';
       };
       withMenuHook = pkgs.writeShellApplication {
@@ -318,12 +429,18 @@
         inherit winrun32;
         menu-hook = menuHook;
         with-menu-hook = withMenuHook;
+        inherit anniversary;
       };
       apps.${system} = {
         default = {
           type = "app";
           program = "${legend}/bin/tomb-raider-legend";
           meta.description = "Run the older Tomb Raider: Legend 1.2 installation";
+        };
+        anniversary = {
+          type = "app";
+          program = "${anniversary}/bin/tomb-raider-anniversary";
+          meta.description = "Run the Tomb Raider: Anniversary installation";
         };
         with-menu-hook = {
           type = "app";

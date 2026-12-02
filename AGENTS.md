@@ -1,7 +1,9 @@
 # Agent notes
 
 Runs the Windows build of *Tomb Raider: Legend* 1.2 natively on x86-64
-Linux under the WINS PE loader. See `README.md` for the layout and
+Linux under the WINS PE loader, and *Tomb Raider: Anniversary*, which
+shares the engine (`nix run .#anniversary`, `docs/anniversary.md`).
+Per-game addresses live in the `tr7_games` table in `src/winrun32.zig`. See `README.md` for the layout and
 `docs/` for findings. Keep this file short and true; fix it when it drifts.
 
 ## Rules

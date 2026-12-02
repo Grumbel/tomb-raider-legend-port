@@ -33,8 +33,10 @@
 //!    window, TranslateMessage turns a key-down into WM_CHAR with the
 //!    character the host keyboard layout produced, and GetKeyState /
 //!    GetAsyncKeyState read the same state; no mouse messages yet;
-//!  - no timers, hooks, menus, dialogs, Unicode (W) entry points, window
-//!    properties, DPI, multiple monitors or z-order between sibling windows
+//!  - Unicode (W) entry points keep strings as UTF-8 internally: the W
+//!    calls convert at the boundary, and CREATESTRUCT names reach the window
+//!    procedure as narrow strings even for W windows;
+//!  - no timers, hooks, menus, dialogs, window properties, DPI, multiple monitors or z-order between sibling windows
 //!    beyond "newest on top";
 //!  - the foreground belongs to this process until its last active window
 //!    goes away; another process's windows are not modelled.
@@ -330,6 +332,8 @@ const Class = struct {
     cursor: usize = 0,
     brush: usize = 0,
     menu: usize = 0,
+    /// Registered through RegisterClassW.
+    unicode: bool = false,
     extra: [MAX_EXTRA]u8 = [_]u8{0} ** MAX_EXTRA,
 };
 
@@ -555,10 +559,40 @@ fn CallWindowProcA(previous: ?WndProc, hwnd: usize, msg: u32, wp: usize, lp: usi
     return proc(hwnd, msg, wp, lp);
 }
 
-// This window manager only registers ANSI classes.
 fn IsWindowUnicode(hWnd: usize) callconv(W) i32 {
-    _ = hWnd;
-    return 0;
+    const w = win(hWnd) orelse return 0;
+    return @intFromBool(g_classes[w.class].unicode);
+}
+
+/// A NUL-terminated UTF-16 string as UTF-8 in `buf`, cut to fit. Values below
+/// 0x10000 are atoms or resource ordinals and pass through unchanged.
+fn narrowName(wide: usize, buf: []u8) usize {
+    if (wide < 0x10000) return wide;
+    const src = std.mem.sliceTo(@as([*:0]const u16, @ptrFromInt(wide)), 0);
+    var n: usize = 0;
+    var it = std.unicode.Utf16LeIterator.init(src);
+    while (it.nextCodepoint() catch 0xfffd) |cp| {
+        var tmp: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(cp, &tmp) catch 1;
+        if (n + len >= buf.len) break;
+        @memcpy(buf[n..][0..len], tmp[0..len]);
+        n += len;
+    }
+    buf[n] = 0;
+    return @intFromPtr(buf.ptr);
+}
+
+/// `text` as UTF-16 in a buffer of `cap` units, NUL-terminated; returns the units written.
+fn widenInto(text: []const u8, out: [*]u16, cap: usize) usize {
+    if (cap == 0) return 0;
+    const n = std.unicode.utf8ToUtf16Le(out[0 .. cap - 1], text) catch blk: {
+        // Not valid UTF-8 (an A caller's code-page text): widen byte by byte.
+        const m = @min(text.len, cap - 1);
+        for (text[0..m], 0..) |b, i| out[i] = b;
+        break :blk m;
+    };
+    out[n] = 0;
+    return n;
 }
 
 /// Delivers a message to `h`'s window procedure. On the owner thread it is a
@@ -894,7 +928,7 @@ fn classByName(name_ptr: usize) ?u16 {
     return null;
 }
 
-fn registerClass(cls: WNDCLASSEXA) u16 {
+fn registerClass(cls: WNDCLASSEXA, unicode: bool) u16 {
     lock();
     defer unlock();
     if (cls.lpszClassName == 0 or cls.lpszClassName < 0x10000) {
@@ -921,6 +955,7 @@ fn registerClass(cls: WNDCLASSEXA) u16 {
             .cursor = cls.hCursor,
             .brush = cls.hbrBackground,
             .menu = cls.lpszMenuName,
+            .unicode = unicode,
         };
         const len = @min(name.len, k.name.len - 1);
         @memcpy(k.name[0..len], name[0..len]);
@@ -950,7 +985,46 @@ pub fn RegisterClassA(lpWndClass: ?*const WNDCLASSA) callconv(W) u16 {
         .lpszMenuName = wc.lpszMenuName,
         .lpszClassName = wc.lpszClassName,
         .hIconSm = 0,
-    });
+    }, false);
+}
+
+/// WNDCLASSW has the same layout as WNDCLASSA; only the strings are UTF-16.
+pub fn RegisterClassW(lpWndClass: ?*const WNDCLASSA) callconv(W) u16 {
+    const wc = lpWndClass orelse {
+        setLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    };
+    var name: [64]u8 = undefined;
+    return registerClass(.{
+        .cbSize = @sizeOf(WNDCLASSEXA),
+        .style = wc.style,
+        .lpfnWndProc = wc.lpfnWndProc,
+        .cbClsExtra = wc.cbClsExtra,
+        .cbWndExtra = wc.cbWndExtra,
+        .hInstance = wc.hInstance,
+        .hIcon = wc.hIcon,
+        .hCursor = wc.hCursor,
+        .hbrBackground = wc.hbrBackground,
+        // Only the class name is read; the menu name is kept as given.
+        .lpszMenuName = wc.lpszMenuName,
+        .lpszClassName = narrowName(wc.lpszClassName, &name),
+        .hIconSm = 0,
+    }, true);
+}
+
+pub fn RegisterClassExW(lpWndClass: ?*const WNDCLASSEXA) callconv(W) u16 {
+    const wc = lpWndClass orelse {
+        setLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    };
+    if (wc.cbSize != @sizeOf(WNDCLASSEXA)) {
+        setLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    var name: [64]u8 = undefined;
+    var copy = wc.*;
+    copy.lpszClassName = narrowName(wc.lpszClassName, &name);
+    return registerClass(copy, true);
 }
 
 pub fn RegisterClassExA(lpWndClass: ?*const WNDCLASSEXA) callconv(W) u16 {
@@ -962,7 +1036,7 @@ pub fn RegisterClassExA(lpWndClass: ?*const WNDCLASSEXA) callconv(W) u16 {
         setLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
-    return registerClass(wc.*);
+    return registerClass(wc.*, false);
 }
 
 pub fn UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(W) i32 {
@@ -1162,6 +1236,28 @@ pub fn CreateWindowExA(
         _ = ShowWindow(h, cmd);
     }
     return if (win(h) != null) h else 0;
+}
+
+/// The window keeps narrow strings, so the W form converts its names and
+/// creates the window through the A path.
+pub fn CreateWindowExW(
+    dwExStyle: u32,
+    lpClassName: usize,
+    lpWindowName: ?[*:0]const u16,
+    dwStyle: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    hWndParent: usize,
+    hMenu: usize,
+    hInstance: usize,
+    lpParam: usize,
+) callconv(W) usize {
+    var class_buf: [64]u8 = undefined;
+    var title_buf: [256]u8 = undefined;
+    const title: ?[*:0]const u8 = if (lpWindowName) |n| @ptrFromInt(narrowName(@intFromPtr(n), &title_buf)) else null;
+    return CreateWindowExA(dwExStyle, narrowName(lpClassName, &class_buf), title, dwStyle, x, y, w, h, hWndParent, hMenu, hInstance, lpParam);
 }
 
 fn defaultMinMax(w: *const Window) MINMAXINFO {
@@ -1614,6 +1710,14 @@ pub fn SetWindowTextA(hWnd: usize, lpString: ?[*:0]const u8) callconv(W) i32 {
     return @intCast(send(hWnd, WM_SETTEXT, 0, if (lpString) |s| @intFromPtr(s) else 0));
 }
 
+pub fn SetWindowTextW(hWnd: usize, lpString: ?[*:0]const u16) callconv(W) i32 {
+    if (win(hWnd) == null) {
+        setLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return 0;
+    }
+    return @intCast(send(hWnd, WM_SETTEXT, 0, if (lpString) |s| @intFromPtr(s) else 0));
+}
+
 fn setText(w: *Window, s: ?[*:0]const u8) void {
     const src = if (s) |p| std.mem.sliceTo(p, 0) else "";
     const len = @min(src.len, w.text.len - 1);
@@ -1792,8 +1896,32 @@ pub fn EndPaint(hWnd: usize, lpPaint: ?*const PAINTSTRUCT) callconv(W) i32 {
 }
 
 // ---------------------------------------------------------------------------
-// DefWindowProcA
+// DefWindowProcA / DefWindowProcW
 // ---------------------------------------------------------------------------
+
+/// The text messages carry UTF-16 for W windows; everything else matches the
+/// A form, including CREATESTRUCT, whose names CreateWindowExW narrowed.
+pub fn DefWindowProcW(hWnd: usize, Msg: u32, wParam: usize, lParam: usize) callconv(W) usize {
+    switch (Msg) {
+        WM_GETTEXT => {
+            const w = win(hWnd) orelse return 0;
+            if (wParam == 0 or lParam == 0) return 0;
+            return widenInto(w.text[0..w.text_len], @ptrFromInt(lParam), wParam);
+        },
+        WM_GETTEXTLENGTH => {
+            const w = win(hWnd) orelse return 0;
+            var tmp: [256]u16 = undefined;
+            return widenInto(w.text[0..w.text_len], &tmp, tmp.len);
+        },
+        WM_SETTEXT => {
+            const w = win(hWnd) orelse return 0;
+            var buf: [256]u8 = undefined;
+            setText(w, if (lParam != 0) @ptrFromInt(narrowName(lParam, &buf)) else null);
+            return 1;
+        },
+        else => return DefWindowProcA(hWnd, Msg, wParam, lParam),
+    }
+}
 
 pub fn DefWindowProcA(hWnd: usize, Msg: u32, wParam: usize, lParam: usize) callconv(W) usize {
     switch (Msg) {
@@ -2284,12 +2412,16 @@ pub fn lookup(name: []const u8) ?usize {
     const table = .{
         .{ "RegisterClassA", &RegisterClassA },
         .{ "RegisterClassExA", &RegisterClassExA },
+        .{ "RegisterClassW", &RegisterClassW },
+        .{ "RegisterClassExW", &RegisterClassExW },
         .{ "UnregisterClassA", &UnregisterClassA },
         .{ "GetClassNameA", &GetClassNameA },
         .{ "GetClassLongA", &GetClassLongA },
         .{ "CreateWindowExA", &CreateWindowExA },
+        .{ "CreateWindowExW", &CreateWindowExW },
         .{ "DestroyWindow", &DestroyWindow },
         .{ "DefWindowProcA", &DefWindowProcA },
+        .{ "DefWindowProcW", &DefWindowProcW },
         .{ "GetCapture", &GetCapture },
         .{ "SetCapture", &SetCapture },
         .{ "ReleaseCapture", &ReleaseCapture },
@@ -2324,9 +2456,13 @@ pub fn lookup(name: []const u8) ?usize {
         .{ "AdjustWindowRectEx", &AdjustWindowRectEx },
         .{ "GetWindowLongA", &GetWindowLongA },
         .{ "SetWindowLongA", &SetWindowLongA },
+        // Window procedures are not converted between A and W.
+        .{ "GetWindowLongW", &GetWindowLongA },
+        .{ "SetWindowLongW", &SetWindowLongA },
         .{ "GetWindowTextA", &GetWindowTextA },
         .{ "GetWindowTextLengthA", &GetWindowTextLengthA },
         .{ "SetWindowTextA", &SetWindowTextA },
+        .{ "SetWindowTextW", &SetWindowTextW },
         .{ "FindWindowA", &FindWindowA },
         .{ "GetWindow", &GetWindow },
         .{ "EnumChildWindows", &EnumChildWindows },
@@ -2341,9 +2477,12 @@ pub fn lookup(name: []const u8) ?usize {
         .{ "SendMessageA", &SendMessageA },
         .{ "PeekMessageA", &PeekMessageA },
         .{ "GetMessageA", &GetMessageA },
+        .{ "PeekMessageW", &PeekMessageA },
+        .{ "GetMessageW", &GetMessageA },
         .{ "WaitMessage", &WaitMessage },
         .{ "TranslateMessage", &TranslateMessage },
         .{ "DispatchMessageA", &DispatchMessageA },
+        .{ "DispatchMessageW", &DispatchMessageA },
         .{ "GetQueueStatus", &GetQueueStatus },
     };
     inline for (table) |e| {

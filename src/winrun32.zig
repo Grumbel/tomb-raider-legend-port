@@ -125,18 +125,35 @@ fn sigHandler(sig: linux.SIG, info: *const linux.siginfo_t, ctx_ptr: ?*anyopaque
         // The whole map: when the fault is in the guest, the module table is
         // the only thing that says WHICH guest module died, and the loader
         // knows no other way to name it.
-        {
-            const fd_maps = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
-            if (linux.errno(fd_maps) == .SUCCESS) {
-                defer _ = linux.close(@intCast(fd_maps));
-                var buf_maps: [16 * 1024]u8 = undefined;
-                const rn = linux.read(@intCast(fd_maps), &buf_maps, buf_maps.len);
-                if (rn > 0) {
-                    std.debug.print("  --- maps at crash ---\n", .{});
-                    var it = std.mem.splitScalar(u8, buf_maps[0..@intCast(rn)], '\n');
-                    while (it.next()) |line| std.debug.print("    {s}\n", .{line});
+        //
+        // Runs of mappings of the same device (a GPU driver's buffer objects
+        // on /dev/dri) are collapsed to a count: 40,000 of them buried the rest
+        // and, read into a fixed buffer, cut off everything after them.
+        if (MapsReader.open(&g_maps_buf)) |opened| {
+            var maps = opened;
+            defer maps.close();
+            std.debug.print("  --- maps at crash ---\n", .{});
+            var run_path: [128]u8 = undefined;
+            var run_len: usize = 0;
+            var run_count: usize = 0;
+            var run_bytes: usize = 0;
+            while (maps.next()) |line| {
+                const path = mapsPath(line);
+                const same = run_count != 0 and std.mem.startsWith(u8, path, "/dev/") and path.len <= run_path.len and
+                    std.mem.eql(u8, path, run_path[0..run_len]);
+                if (same) {
+                    run_count += 1;
+                    if (mapsRange(line)) |r| run_bytes += r[1] - r[0];
+                    continue;
                 }
+                if (run_count > 1) std.debug.print("    ... {d} more mappings of {s} ({d} KiB)\n", .{ run_count - 1, run_path[0..run_len], run_bytes / 1024 });
+                std.debug.print("    {s}\n", .{line});
+                run_count = 1;
+                run_bytes = 0;
+                run_len = @min(path.len, run_path.len);
+                @memcpy(run_path[0..run_len], path[0..run_len]);
             }
+            if (run_count > 1) std.debug.print("    ... {d} more mappings of {s} ({d} KiB)\n", .{ run_count - 1, run_path[0..run_len], run_bytes / 1024 });
         }
         if (esp_val > 0x1000 and esp_val < 0xFFFFF000) {
             const stack_words: [*]const u32 = @ptrFromInt(esp_val);
@@ -512,32 +529,123 @@ fn rangeIsProtected(lo: usize, hi: usize) bool {
     return false;
 }
 
-var g_maps_buf: [512 * 1024]u8 = undefined;
+/// Line buffer for the readers below that may run in a signal handler, where
+/// a large stack buffer is not an option.
+var g_maps_buf: [64 * 1024]u8 = undefined;
+
+/// Streams /proc/self/maps one line at a time through a fixed buffer. The file
+/// has no size bound: a GPU driver that leaks buffer mappings took it past
+/// 40,000 lines (4 MB), and any fixed-size read silently dropped the tail.
+const MapsReader = struct {
+    fd: i32,
+    buf: []u8,
+    start: usize = 0,
+    end: usize = 0,
+    eof: bool = false,
+
+    fn open(buf: []u8) ?MapsReader {
+        const fd = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
+        if (linux.errno(fd) != .SUCCESS) return null;
+        return .{ .fd = @intCast(fd), .buf = buf };
+    }
+
+    fn close(r: *MapsReader) void {
+        _ = linux.close(r.fd);
+    }
+
+    /// The next line without its newline. A line longer than the buffer is
+    /// cut to the buffer's length; the rest of it is skipped.
+    fn next(r: *MapsReader) ?[]const u8 {
+        while (true) {
+            if (std.mem.indexOfScalarPos(u8, r.buf[0..r.end], r.start, '\n')) |nl| {
+                const line = r.buf[r.start..nl];
+                r.start = nl + 1;
+                return line;
+            }
+            if (r.eof) {
+                if (r.start == r.end) return null;
+                const line = r.buf[r.start..r.end];
+                r.start = r.end;
+                return line;
+            }
+            if (r.start == 0 and r.end == r.buf.len) {
+                // One line fills the buffer: return it cut short and drop
+                // the remainder up to its newline.
+                r.start = r.end;
+                const line = r.buf[0..r.end];
+                r.skipToNewline();
+                return line;
+            }
+            std.mem.copyForwards(u8, r.buf[0 .. r.end - r.start], r.buf[r.start..r.end]);
+            r.end -= r.start;
+            r.start = 0;
+            r.fill();
+        }
+    }
+
+    fn fill(r: *MapsReader) void {
+        while (true) {
+            const n = linux.read(r.fd, r.buf[r.end..].ptr, r.buf.len - r.end);
+            switch (linux.errno(n)) {
+                .INTR => continue,
+                .SUCCESS => {},
+                else => {
+                    r.eof = true;
+                    return;
+                },
+            }
+            if (n == 0) r.eof = true;
+            r.end += n;
+            return;
+        }
+    }
+
+    fn skipToNewline(r: *MapsReader) void {
+        r.start = 0;
+        r.end = 0;
+        while (!r.eof) {
+            r.fill();
+            if (std.mem.indexOfScalar(u8, r.buf[0..r.end], '\n')) |nl| {
+                std.mem.copyForwards(u8, r.buf[0 .. r.end - nl - 1], r.buf[nl + 1 .. r.end]);
+                r.end -= nl + 1;
+                return;
+            }
+            r.end = 0;
+        }
+    }
+};
+
+/// The pathname column of a maps line, or "" for an anonymous mapping.
+fn mapsPath(line: []const u8) []const u8 {
+    // address perms offset dev inode pathname
+    var it = std.mem.tokenizeScalar(u8, line, ' ');
+    var field: usize = 0;
+    while (it.next()) |_| {
+        field += 1;
+        if (field == 5) return std.mem.trim(u8, it.rest(), " ");
+    }
+    return "";
+}
+
+/// The [lo, hi) range at the start of a maps line.
+fn mapsRange(line: []const u8) ?[2]usize {
+    const dash = std.mem.indexOfScalar(u8, line, '-') orelse return null;
+    const lo = std.fmt.parseInt(usize, line[0..dash], 16) catch return null;
+    const rest = line[dash + 1 ..];
+    const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse return null;
+    const hi = std.fmt.parseInt(usize, rest[0..sp], 16) catch return null;
+    return .{ lo, hi };
+}
 
 /// Name the mapping that holds `addr`, so a fault can be attributed to a module
 /// instead of guessed at.
 fn describeAddr(addr: usize) void {
-    const fd = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
-    if (linux.errno(fd) != .SUCCESS) return;
-    defer _ = linux.close(@intCast(fd));
-    // The whole file: with the host libraries loaded it is far beyond 16 KB,
-    // and a truncated read named real code "(unmapped)". Static buffer, so a
-    // signal handler does not need half a megabyte of stack.
-    var total: usize = 0;
-    while (total < g_maps_buf.len) {
-        const rn = linux.read(@intCast(fd), g_maps_buf[total..].ptr, g_maps_buf.len - total);
-        if (linux.errno(rn) != .SUCCESS or rn == 0) break;
-        total += rn;
-    }
-    var lines = std.mem.splitScalar(u8, g_maps_buf[0..total], '\n');
-    while (lines.next()) |line| {
-        const dash = std.mem.indexOfScalar(u8, line, '-') orelse continue;
-        const mlo = std.fmt.parseInt(usize, line[0..dash], 16) catch continue;
-        const rest = line[dash + 1 ..];
-        const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse continue;
-        const mhi = std.fmt.parseInt(usize, rest[0..sp], 16) catch continue;
-        if (addr >= mlo and addr < mhi) {
-            std.debug.print("  EIP 0x{x:0>8} is in: {s} (+0x{x} into the mapping)\n", .{ addr, line, addr - mlo });
+    var maps = MapsReader.open(&g_maps_buf) orelse return;
+    defer maps.close();
+    while (maps.next()) |line| {
+        const range = mapsRange(line) orelse continue;
+        if (addr >= range[0] and addr < range[1]) {
+            std.debug.print("  EIP 0x{x:0>8} is in: {s} (+0x{x} into the mapping)\n", .{ addr, line, addr - range[0] });
             return;
         }
     }
@@ -547,26 +655,11 @@ fn describeAddr(addr: usize) void {
 /// Print the mappings that overlap [lo, hi), so a collision can be named
 /// instead of guessed at.
 fn describeOverlap(lo: usize, hi: usize) void {
-    const fd = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
-    if (linux.errno(fd) != .SUCCESS) return;
-    defer _ = linux.close(@intCast(fd));
-    // The whole file: with the host libraries loaded it is far beyond 16 KB,
-    // and a truncated read named real code "(unmapped)". Static buffer, so a
-    // signal handler does not need half a megabyte of stack.
-    var total: usize = 0;
-    while (total < g_maps_buf.len) {
-        const rn = linux.read(@intCast(fd), g_maps_buf[total..].ptr, g_maps_buf.len - total);
-        if (linux.errno(rn) != .SUCCESS or rn == 0) break;
-        total += rn;
-    }
-    var lines = std.mem.splitScalar(u8, g_maps_buf[0..total], '\n');
-    while (lines.next()) |line| {
-        const dash = std.mem.indexOfScalar(u8, line, '-') orelse continue;
-        const mlo = std.fmt.parseInt(usize, line[0..dash], 16) catch continue;
-        const rest = line[dash + 1 ..];
-        const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse continue;
-        const mhi = std.fmt.parseInt(usize, rest[0..sp], 16) catch continue;
-        if (lo < mhi and hi > mlo) std.debug.print("    overlapping: {s}\n", .{line});
+    var maps = MapsReader.open(&g_maps_buf) orelse return;
+    defer maps.close();
+    while (maps.next()) |line| {
+        const range = mapsRange(line) orelse continue;
+        if (lo < range[1] and hi > range[0]) std.debug.print("    overlapping: {s}\n", .{line});
     }
 }
 
@@ -587,29 +680,21 @@ fn describeOverlap(lo: usize, hi: usize) void {
 /// -- so the second request lands on a range the loader already mapped for the
 /// guest. Honouring that is load-bearing; relocating it breaks the guest.
 fn rangeIsForeign(lo: usize, hi: usize) bool {
-    const fd = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
-    if (linux.errno(fd) != .SUCCESS) {
-        // If the maps cannot be read, assume the worst: a reservation that
-        // silently lands on someone else's memory is the failure mode this
-        // whole check exists to prevent.
-        return true;
-    }
-    defer _ = linux.close(@intCast(fd));
+    // If the maps cannot be read, assume the worst: a reservation that
+    // silently lands on someone else's memory is the failure mode this
+    // whole check exists to prevent.
     var buf: [16 * 1024]u8 = undefined;
-    const rn = linux.read(@intCast(fd), &buf, buf.len);
-    if (linux.errno(rn) != .SUCCESS) return true;
-    var lines = std.mem.splitScalar(u8, buf[0..@intCast(rn)], '\n');
-    while (lines.next()) |line| {
-        const dash = std.mem.indexOfScalar(u8, line, '-') orelse continue;
-        const mlo = std.fmt.parseInt(usize, line[0..dash], 16) catch continue;
-        const rest = line[dash + 1 ..];
-        const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse continue;
-        const mhi = std.fmt.parseInt(usize, rest[0..sp], 16) catch continue;
-        if (lo < mhi and hi > mlo) {
-            const olo = @max(mlo, lo);
-            const ohi = @min(mhi, hi);
+    var maps = MapsReader.open(&buf) orelse return true;
+    defer maps.close();
+    while (maps.next()) |line| {
+        const range = mapsRange(line) orelse continue;
+        if (lo < range[1] and hi > range[0]) {
+            const olo = @max(range[0], lo);
+            const ohi = @min(range[1], hi);
             if (!rangeIsGuestOwned(olo, ohi)) return true;
         }
+        // Lines are sorted by address.
+        if (range[0] >= hi) break;
     }
     return false;
 }
@@ -631,25 +716,12 @@ fn rangeIsGuestOwned(lo: usize, hi: usize) bool {
 /// client has mapped. Called once the client is loaded, because before that
 /// there is nothing of theirs to protect.
 fn protectForeignMemory() void {
-    const fd = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
-    if (linux.errno(fd) != .SUCCESS) return;
-    defer _ = linux.close(@intCast(fd));
-    // The whole file: with the host libraries loaded it is far beyond 16 KB,
-    // and a truncated read named real code "(unmapped)". Static buffer, so a
-    // signal handler does not need half a megabyte of stack.
-    var total: usize = 0;
-    while (total < g_maps_buf.len) {
-        const rn = linux.read(@intCast(fd), g_maps_buf[total..].ptr, g_maps_buf.len - total);
-        if (linux.errno(rn) != .SUCCESS or rn == 0) break;
-        total += rn;
-    }
-    var lines = std.mem.splitScalar(u8, g_maps_buf[0..total], '\n');
-    while (lines.next()) |line| {
-        const dash = std.mem.indexOfScalar(u8, line, '-') orelse continue;
-        const lo = std.fmt.parseInt(usize, line[0..dash], 16) catch continue;
-        const rest = line[dash + 1 ..];
-        const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse continue;
-        const hi = std.fmt.parseInt(usize, rest[0..sp], 16) catch continue;
+    var maps = MapsReader.open(&g_maps_buf) orelse return;
+    defer maps.close();
+    while (maps.next()) |line| {
+        const range = mapsRange(line) orelse continue;
+        const lo = range[0];
+        const hi = range[1];
         if (std.mem.indexOf(u8, line, "[heap]") != null or
             std.mem.indexOf(u8, line, "steamclient.so") != null or
             std.mem.indexOf(u8, line, "libc.so") != null or

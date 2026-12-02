@@ -1509,6 +1509,98 @@ fn resizeProjection(game_w: u32, game_h: u32) void {
     });
 }
 
+/// SteamVR's vrclient sometimes leaks GPU buffers in immersive sessions: the
+/// /dev/dri mappings grow by about 500 a second, in pairs of 80 KiB and
+/// 16 KiB (the size of a RADV command buffer and its upload buffer), until
+/// the 32-bit address space is full and RADV crashes at address 0x4. Three
+/// crashes after 1.5 to 2.5 minutes, at about 45,000 mappings, in Legend and
+/// Anniversary. Most sessions never leak. The guard counts the mappings
+/// every two seconds and, once they climb far above the session's baseline,
+/// tears the XR session and instance down and creates them again, which
+/// lets vrclient release its Vulkan device. If the count does not fall
+/// after a restart, the headset is given up and the window stays.
+/// WINS_XR_LEAK_GUARD=0 turns the guard off.
+const leak_check_period_ns: u64 = 2_000_000_000;
+const leak_margin: u32 = 4000;
+const leak_max_restarts: u32 = 3;
+var g_leak_next_check: u64 = 0;
+var g_leak_baseline: ?u32 = null;
+var g_leak_last: u32 = 0;
+var g_leak_restarts: u32 = 0;
+var g_leak_at_restart: ?u32 = null;
+var g_leak_buf: [64 * 1024]u8 = undefined;
+
+/// Counts the lines of /proc/self/maps that map /dev/dri. The file can pass
+/// 4 MB while the leak runs, so it is streamed through a fixed buffer.
+fn driMappings() ?u32 {
+    const linux = std.os.linux;
+    const fd = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
+    if (linux.errno(fd) != .SUCCESS) return null;
+    defer _ = linux.close(@intCast(fd));
+    const needle = "/dev/dri/";
+    var count: u32 = 0;
+    var kept: usize = 0; // tail of the last read, for a needle cut in two
+    while (true) {
+        const n = linux.read(@intCast(fd), g_leak_buf[kept..].ptr, g_leak_buf.len - kept);
+        switch (linux.errno(n)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            else => return null,
+        }
+        if (n == 0) return count;
+        const data = g_leak_buf[0 .. kept + n];
+        var pos: usize = 0;
+        while (std.mem.indexOfPos(u8, data, pos, needle)) |at| {
+            count += 1;
+            pos = at + needle.len;
+        }
+        kept = @min(needle.len - 1, data.len - pos);
+        std.mem.copyForwards(u8, g_leak_buf[0..kept], data[data.len - kept ..]);
+    }
+}
+
+fn leakGuard(now: u64) void {
+    if (now < g_leak_next_check) return;
+    g_leak_next_check = now + leak_check_period_ns;
+    if (getenv("WINS_XR_LEAK_GUARD")) |v| {
+        if (std.mem.eql(u8, std.mem.span(v), "0")) return;
+    }
+    const count = driMappings() orelse return;
+    defer g_leak_last = count;
+    if (g_leak_at_restart) |before| {
+        g_leak_at_restart = null;
+        std.debug.print("[WINS:XR] /dev/dri mappings after the restart: {d} (were {d})\n", .{ count, before });
+        if (count + leak_margin / 2 > before) {
+            std.debug.print("[WINS:XR] the restart did not release the leaked GPU buffers; showing the window only\n", .{});
+            shutdown();
+            return;
+        }
+        g_leak_baseline = count;
+        return;
+    }
+    const baseline = g_leak_baseline orelse {
+        g_leak_baseline = count;
+        return;
+    };
+    if (count < baseline) g_leak_baseline = count;
+    if (count < baseline + leak_margin or count <= g_leak_last) return;
+    std.debug.print("[WINS:XR] /dev/dri mappings climbed from {d} to {d} ({d} in the last check); the runtime is leaking GPU buffers\n", .{ baseline, count, @as(i64, count) - g_leak_last });
+    if (g_leak_restarts >= leak_max_restarts) {
+        std.debug.print("[WINS:XR] restarted {d} times already; showing the window only\n", .{g_leak_restarts});
+        shutdown();
+        return;
+    }
+    g_leak_restarts += 1;
+    std.debug.print("[WINS:XR] restarting the XR session ({d} of {d})\n", .{ g_leak_restarts, leak_max_restarts });
+    if (g_state == .running) _ = x.xrRequestExitSession(g_session);
+    teardown();
+    g_format_try_count = 0;
+    g_state = .unknown;
+    g_leak_at_restart = count;
+    // vrclient needs a moment to drop its device; check a period later.
+    g_leak_next_check = now + 2 * leak_check_period_ns;
+}
+
 /// Hand the finished frame to the headset: one image for both eyes, or one
 /// per eye. Waits for the headset's next frame, which paces the game to the
 /// display. Leaves GL_DRAW_FRAMEBUFFER bound to 0 after rendering.
@@ -1526,6 +1618,10 @@ pub fn present(left: Eye, right: Eye) void {
         }
     }
     if (g_state == .off) return;
+    if (g_immersive) {
+        leakGuard(nowNs());
+        if (g_state == .unknown or g_state == .off) return;
+    }
     pollEvents();
     if (g_state != .running) return;
 

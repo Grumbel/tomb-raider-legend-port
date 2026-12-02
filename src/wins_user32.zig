@@ -582,15 +582,28 @@ fn narrowName(wide: usize, buf: []u8) usize {
     return @intFromPtr(buf.ptr);
 }
 
-/// `text` as UTF-16 in a buffer of `cap` units, NUL-terminated; returns the units written.
+/// `text` as UTF-16 in a buffer of `cap` units, NUL-terminated and cut to
+/// fit; returns the units written.
 fn widenInto(text: []const u8, out: [*]u16, cap: usize) usize {
     if (cap == 0) return 0;
-    const n = std.unicode.utf8ToUtf16Le(out[0 .. cap - 1], text) catch blk: {
+    var n: usize = 0;
+    if (std.unicode.Utf8View.init(text)) |view| {
+        var it = view.iterator();
+        while (it.nextCodepoint()) |cp| {
+            const units: usize = if (cp >= 0x10000) 2 else 1;
+            if (n + units > cap - 1) break;
+            if (units == 2) {
+                const v = cp - 0x10000;
+                out[n] = @intCast(0xD800 + (v >> 10));
+                out[n + 1] = @intCast(0xDC00 + (v & 0x3FF));
+            } else out[n] = @intCast(cp);
+            n += units;
+        }
+    } else |_| {
         // Not valid UTF-8 (an A caller's code-page text): widen byte by byte.
-        const m = @min(text.len, cap - 1);
-        for (text[0..m], 0..) |b, i| out[i] = b;
-        break :blk m;
-    };
+        n = @min(text.len, cap - 1);
+        for (text[0..n], 0..) |b, i| out[i] = b;
+    }
     out[n] = 0;
     return n;
 }
@@ -2555,4 +2568,21 @@ test "host keys: GetKeyState follows down/up, left/right Shift feed VK_SHIFT, no
     try std.testing.expectEqual(@as(i16, 1), GetAsyncKeyState(0x09));
     try std.testing.expectEqual(@as(i16, 0), GetAsyncKeyState(0x09));
     try std.testing.expectEqual(@as(i16, 0), GetKeyState(-1));
+}
+
+test "W names: UTF-16 to UTF-8, atoms pass through, widening cuts to the buffer" {
+    var narrow: [16]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 0xc018), narrowName(0xc018, &narrow));
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral("Tomb Raider: Anniversary");
+    const p = narrowName(@intFromPtr(wide.ptr), &narrow);
+    try std.testing.expectEqualStrings("Tomb Raider: An", std.mem.sliceTo(@as([*:0]const u8, @ptrFromInt(p)), 0));
+
+    var out: [8]u16 = @splat(0xffff);
+    try std.testing.expectEqual(@as(usize, 4), widenInto("Lara\xc3\xa9", &out, 5));
+    try std.testing.expectEqualSlices(u16, &.{ 'L', 'a', 'r', 'a', 0, 0xffff }, out[0..6]);
+    try std.testing.expectEqual(@as(usize, 3), widenInto("a\xf0\x9f\x98\x80", &out, 4));
+    try std.testing.expectEqualSlices(u16, &.{ 'a', 0xD83D, 0xDE00, 0 }, out[0..4]);
+    try std.testing.expectEqual(@as(usize, 1), widenInto("a\xf0\x9f\x98\x80", &out, 3));
+    try std.testing.expectEqual(@as(usize, 2), widenInto("\xe9t\xe9", &out, 3));
+    try std.testing.expectEqualSlices(u16, &.{ 0xe9, 't', 0 }, out[0..3]);
 }

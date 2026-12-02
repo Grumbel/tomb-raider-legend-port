@@ -30,6 +30,15 @@ after start. `src/wins_user32.zig` now converts the W class names and
 titles to UTF-8 and records per class whether it is Unicode, so
 `IsWindowUnicode` and `WM_GETTEXT` answer in the right width.
 
+## Key names
+
+Anniversary's tutorial hints name the bound keys. It takes the names
+from the keyboard objects of `IDirectInputDevice8W::EnumObjects`. The
+port named them "Key <DIK code>", so the hints read "Press Key 57 to
+JUMP". The keyboard objects now carry the US English names that Windows
+reports ("Space", "Alt", "W"), and `GetObjectInfo` answers for keyboard
+keys with the same names.
+
 ## Setup dialog and fullscreen
 
 Before every start, Anniversary sets its rendering settings to
@@ -54,7 +63,8 @@ Measured with the offscreen driver on the RX 6700 at 1280x720:
 
 - The menus run at about 145 FPS.
 - The Croft Manor intro cutscene runs at 170–185 FPS.
-- The pause menu works.
+- The pause menu works. Its default entry skips the cinematic.
+- New Game reaches the first Peru level, where Lara can be controlled.
 - The Bink intro movies are skipped when the i386 FFmpeg libraries are
   missing, as with Legend.
 

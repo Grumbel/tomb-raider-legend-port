@@ -366,17 +366,72 @@ fn dev_GetCapabilities(this: *anyopaque, caps: ?[*]u32) callconv(W) i32 {
 
 const EnumObjectCb = *const fn (*const u8, ?*anyopaque) callconv(W) i32;
 
-fn pushObj(wide: bool, cb_fn: EnumObjectCb, ref: ?*anyopaque, guid: *const GUID, ofs: u32, obj_type: u32, flags: u32, name: []const u8) bool {
+/// DIDEVICEOBJECTINSTANCEA/W: dwSize, guidType, dwOfs, dwType, dwFlags,
+/// tszName[260], then fields the port leaves zero.
+fn fillObj(buf: *[576]u8, wide: bool, guid: *const GUID, ofs: u32, obj_type: u32, flags: u32, name: []const u8) u32 {
     const char_size: usize = if (wide) 2 else 1;
-    var buf: [576]u8 align(4) = [_]u8{0} ** 576;
     const obj_size: u32 = if (wide) 576 else 316;
+    @memset(buf, 0);
     std.mem.writeInt(u32, buf[0..4], obj_size, .little);
     @memcpy(buf[4..20], std.mem.asBytes(guid));
     std.mem.writeInt(u32, buf[20..24], ofs, .little);
     std.mem.writeInt(u32, buf[24..28], obj_type, .little);
     std.mem.writeInt(u32, buf[28..32], flags, .little);
     fillName(buf[32 .. 32 + 260 * char_size], wide, name);
+    return obj_size;
+}
+
+fn pushObj(wide: bool, cb_fn: EnumObjectCb, ref: ?*anyopaque, guid: *const GUID, ofs: u32, obj_type: u32, flags: u32, name: []const u8) bool {
+    var buf: [576]u8 align(4) = undefined;
+    _ = fillObj(&buf, wide, guid, ofs, obj_type, flags, name);
     return cb_fn(&buf[0], ref) != 0; // DIENUM_STOP == 0
+}
+
+/// The keys the keyboard device reports: DIK codes 0x01-0x58 and the
+/// extended codes 0x9C-0xDD.
+fn isKeyboardKey(k: u32) bool {
+    return k >= 1 and k <= 0xDD and !(k > 0x58 and k < 0x9C);
+}
+
+/// The names DirectInput gives keyboard objects on a US English system,
+/// which are the GetKeyNameText names. Games show them in control hints:
+/// Anniversary's tutorial printed "Press Key 57 to JUMP" with the
+/// placeholder names.
+fn keyName(k: u32, buf: *[16]u8) []const u8 {
+    const names = [_]struct { u8, []const u8 }{
+        .{ 0x01, "Esc" },         .{ 0x0C, "-" },            .{ 0x0D, "=" },
+        .{ 0x0E, "Backspace" },   .{ 0x0F, "Tab" },          .{ 0x1A, "[" },
+        .{ 0x1B, "]" },           .{ 0x1C, "Enter" },        .{ 0x1D, "Ctrl" },
+        .{ 0x27, ";" },           .{ 0x28, "'" },            .{ 0x29, "`" },
+        .{ 0x2A, "Shift" },       .{ 0x2B, "\\" },           .{ 0x33, "," },
+        .{ 0x34, "." },           .{ 0x35, "/" },            .{ 0x36, "Right Shift" },
+        .{ 0x37, "Num *" },       .{ 0x38, "Alt" },          .{ 0x39, "Space" },
+        .{ 0x3A, "Caps Lock" },   .{ 0x45, "Num Lock" },     .{ 0x46, "Scroll Lock" },
+        .{ 0x47, "Num 7" },       .{ 0x48, "Num 8" },        .{ 0x49, "Num 9" },
+        .{ 0x4A, "Num -" },       .{ 0x4B, "Num 4" },        .{ 0x4C, "Num 5" },
+        .{ 0x4D, "Num 6" },       .{ 0x4E, "Num +" },        .{ 0x4F, "Num 1" },
+        .{ 0x50, "Num 2" },       .{ 0x51, "Num 3" },        .{ 0x52, "Num 0" },
+        .{ 0x53, "Num Del" },     .{ 0x56, "\\" },           .{ 0x57, "F11" },
+        .{ 0x58, "F12" },         .{ 0x9C, "Num Enter" },    .{ 0x9D, "Right Ctrl" },
+        .{ 0xB5, "Num /" },       .{ 0xB7, "Prnt Scrn" },    .{ 0xB8, "Right Alt" },
+        .{ 0xC5, "Pause" },       .{ 0xC7, "Home" },         .{ 0xC8, "Up" },
+        .{ 0xC9, "Page Up" },     .{ 0xCB, "Left" },         .{ 0xCD, "Right" },
+        .{ 0xCF, "End" },         .{ 0xD0, "Down" },         .{ 0xD1, "Page Down" },
+        .{ 0xD2, "Insert" },      .{ 0xD3, "Delete" },       .{ 0xDB, "Left Windows" },
+        .{ 0xDC, "Right Windows" }, .{ 0xDD, "Application" },
+    };
+    for (names) |entry| if (entry[0] == k) return entry[1];
+    // The letter and digit rows, in scan-code order.
+    const rows = [_]struct { u8, []const u8 }{
+        .{ 0x02, "1234567890" }, .{ 0x10, "QWERTYUIOP" },
+        .{ 0x1E, "ASDFGHJKL" },  .{ 0x2C, "ZXCVBNM" },
+    };
+    for (rows) |row| if (k >= row[0] and k < row[0] + row[1].len) {
+        buf[0] = row[1][k - row[0]];
+        return buf[0..1];
+    };
+    if (k >= 0x3B and k <= 0x44) return std.fmt.bufPrint(buf, "F{d}", .{k - 0x3B + 1}) catch "Key";
+    return std.fmt.bufPrint(buf, "Key {d}", .{k}) catch "Key";
 }
 
 fn enumDeviceObjects(d: *const Device, cb: ?*anyopaque, ref: ?*anyopaque, flags: u32) i32 {
@@ -411,9 +466,9 @@ fn enumDeviceObjects(d: *const Device, cb: ?*anyopaque, ref: ?*anyopaque, flags:
             if (!want_btn) return DI_OK;
             var k: u32 = 1;
             while (k <= 0xDD) : (k += 1) {
-                if (k > 0x58 and k < 0x9C) continue;
+                if (!isKeyboardKey(k)) continue;
                 var nbuf: [16]u8 = undefined;
-                const kn = std.fmt.bufPrint(&nbuf, "Key {d}", .{k}) catch "Key";
+                const kn = keyName(k, &nbuf);
                 const obj_type: u32 = (k << 8) | 0x04;
                 if (!pushObj(d.wide, cb_fn, ref, &GUID_Key, k, obj_type, 0, kn)) return DI_OK;
             }
@@ -726,13 +781,33 @@ fn dev_SetCooperativeLevel(this: *anyopaque, hwnd: usize, flags: u32) callconv(W
     return DI_OK;
 }
 
+const DIPH_BYOFFSET: u32 = 1;
+const DIPH_BYID: u32 = 2;
+
+/// Keyboard keys only, looked up by offset (the DIK code) or by ID
+/// (DIDFT_PSHBUTTON with the DIK code as instance).
 fn dev_GetObjectInfo(this: *anyopaque, info: ?*anyopaque, obj: u32, how: u32) callconv(W) i32 {
-    _ = this;
-    _ = info;
-    _ = obj;
-    _ = how;
-    sayOnce(5, "GetObjectInfo is not implemented yet", @returnAddress());
-    return E_NOTIMPL;
+    const d = self(this);
+    const out: [*]u8 = @ptrCast(info orelse return E_POINTER);
+    const size = std.mem.readInt(u32, out[0..4], .little);
+    if (size < 32) return DIERR_INVALIDPARAM;
+    if (d.kind != .keyboard) {
+        sayOnce(5, "GetObjectInfo for a mouse or joystick is not implemented yet", @returnAddress());
+        return E_NOTIMPL;
+    }
+    const k: u32 = switch (how) {
+        DIPH_BYOFFSET => obj,
+        DIPH_BYID => if (obj & 0xff == 0x04) (obj >> 8) & 0xffff else return DIERR_OBJECTNOTFOUND,
+        else => return DIERR_INVALIDPARAM,
+    };
+    if (!isKeyboardKey(k)) return DIERR_OBJECTNOTFOUND;
+    var nbuf: [16]u8 = undefined;
+    var buf: [576]u8 align(4) = undefined;
+    const full = fillObj(&buf, d.wide, &GUID_Key, k, (k << 8) | 0x04, 0, keyName(k, &nbuf));
+    // Older callers pass the smaller DirectX 3 structure: fill what fits.
+    const n = @min(size, full);
+    @memcpy(out[4..n], buf[4..n]);
+    return DI_OK;
 }
 
 fn fillName(dst: []u8, wide: bool, name: []const u8) void {
@@ -1246,4 +1321,26 @@ test "fast tap latching: key and mouse button taps between GetDeviceState calls 
     try std.testing.expectEqual(DI_OK, dev_GetDeviceState(m, 20, &mstate));
     try std.testing.expectEqual(@as(i32, 0), std.mem.readInt(i32, mstate[0..4], .little));
     try std.testing.expectEqual(@as(i32, 0), std.mem.readInt(i32, mstate[4..8], .little));
+}
+
+test "keyboard objects carry the US English key names, also through GetObjectInfo" {
+    var nbuf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("Space", keyName(0x39, &nbuf));
+    try std.testing.expectEqualStrings("Alt", keyName(0x38, &nbuf));
+    try std.testing.expectEqualStrings("W", keyName(0x11, &nbuf));
+    try std.testing.expectEqualStrings("0", keyName(0x0B, &nbuf));
+    try std.testing.expectEqualStrings("F10", keyName(0x44, &nbuf));
+    try std.testing.expectEqualStrings("Up", keyName(0xC8, &nbuf));
+
+    const d = try testCreate(.keyboard);
+    defer _ = dev_Release(d);
+    self(d).wide = true;
+    var info: [576]u8 align(4) = [_]u8{0} ** 576;
+    std.mem.writeInt(u32, info[0..4], 576, .little);
+    try std.testing.expectEqual(DI_OK, dev_GetObjectInfo(d, &info, 0x39, DIPH_BYOFFSET));
+    try std.testing.expectEqual(@as(u32, 0x39), std.mem.readInt(u32, info[20..24], .little));
+    try std.testing.expectEqualSlices(u8, &.{ 'S', 0, 'p', 0, 'a', 0, 'c', 0, 'e', 0, 0, 0 }, info[32..44]);
+    try std.testing.expectEqual(DI_OK, dev_GetObjectInfo(d, &info, (0x38 << 8) | 0x04, DIPH_BYID));
+    try std.testing.expectEqualSlices(u8, &.{ 'A', 0, 'l', 0, 't', 0, 0, 0 }, info[32..40]);
+    try std.testing.expectEqual(DIERR_OBJECTNOTFOUND, dev_GetObjectInfo(d, &info, 0x70, DIPH_BYOFFSET));
 }

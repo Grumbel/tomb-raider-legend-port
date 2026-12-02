@@ -6421,11 +6421,16 @@ const Tr7Game = struct {
     /// settings, which the game copies back when the dialog returns OK, or
     /// null to leave it alone.
     settings_fullscreen: ?usize,
-    /// Legend's camera, VR and FOV hooks have no Anniversary addresses yet.
-    camera_hooks: bool,
+    /// The camera code that the VR and FOV hooks patch.
+    camera: *const tr7_camera.Addresses,
+    /// The registry key with the game's settings, in the lower case
+    /// the registry layer compares with.
+    registry_key: []const u8,
     /// The save folder, which WINS_TR7_STATE_DIR replaces.
     docs_dir: []const u8,
 };
+
+const tr7_camera = @import("wins_tr7_camera.zig");
 
 const tr7_games = [_]Tr7Game{
     .{
@@ -6437,7 +6442,8 @@ const tr7_games = [_]Tr7Game{
         .width_imm = 0x469c,
         .height_imm = 0x46a6,
         .settings_fullscreen = null,
-        .camera_hooks = true,
+        .camera = &tr7_camera.legend,
+        .registry_key = "hkcu\\software\\crystal dynamics\\tomb raider: legend",
         .docs_dir = "/My Documents/Tomb Raider - Legend",
     },
     .{
@@ -6455,7 +6461,8 @@ const tr7_games = [_]Tr7Game{
         // shows the dialog again, forever. The host window does fullscreen
         // itself (WINS_FULLSCREEN), so accept the dialog as windowed.
         .settings_fullscreen = 0x0067ba18,
-        .camera_hooks = false,
+        .camera = &tr7_camera.anniversary,
+        .registry_key = "hkcu\\software\\crystal dynamics\\tomb raider: anniversary",
         .docs_dir = "/My Documents/Eidos/Tomb Raider - Anniversary",
     },
 };
@@ -6546,13 +6553,9 @@ fn patchTr7Image(file: []const u8, image: []u8) void {
     const game = detectTr7Game(file) orelse return;
     tr7_game = game;
     std.debug.print("[WINS:TR7] Detected Tomb Raider: {s}\n", .{game.name});
-    if (game.camera_hooks) {
-        extra_dlls_mod.tr7_vr_widescreen_override = @import("wins_xr.zig").requested();
-    } else if (@import("wins_xr.zig").immersiveRequested()) {
-        std.debug.print("[WINS:TR7] {s} has no camera hooks for immersive VR\n", .{game.name});
-    }
+    if (@import("wins_xr.zig").requested()) extra_dlls_mod.tr7_vr_widescreen_key = game.registry_key;
     patchTr7Resolution(image);
-    if (game.camera_hooks) @import("wins_tr7_camera.zig").install(image);
+    tr7_camera.install(image, game.camera);
     if (getenv("WINS_TR7_MENU_HOOK")) |raw| {
         const path = std.mem.sliceTo(raw, 0);
         const hook = mapTr7MenuHook(path) catch |err| {

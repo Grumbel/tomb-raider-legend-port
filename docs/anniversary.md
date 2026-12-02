@@ -39,6 +39,33 @@ JUMP". The keyboard objects now carry the US English names that Windows
 reports ("Space", "Alt", "W"), and `GetObjectInfo` answers for keyboard
 keys with the same names.
 
+## Camera hooks
+
+The FOV and VR hooks patch the camera code, which Anniversary shares
+with Legend. The functions are the same, and so are the camera struct
+offsets. Each transform call site still pairs with the same frustum
+call, and one frustum call is still a tail jump. Only the addresses
+differ. They live in `wins_tr7_camera.zig`:
+
+| | Legend 1.2 | Anniversary |
+| --- | --- | --- |
+| Main camera | 0x10fc660 | 0x850670 |
+| Build transform | 0x48e100 | 0x491b70 |
+| Build frustum | 0x48e430 | 0x491ea0 |
+| Set draw projection | 0x402b00 | 0x402b30 |
+| CAMERA_SetWideScreen | 0x40ca30 | 0x40d790 |
+| Transform calls | 0x44fe79, 0x452452, 0x47e709, 0x48065f, 0x5a4280 | 0x452489, 0x454dd3, 0x481899, 0x483909, 0x5a3b90 |
+| Frustum calls | 0x44fe92, 0x45246b, 0x47e722, 0x480681 (jmp), 0x5a4299 | 0x4524a2, 0x454dec, 0x4818b2, 0x48392b (jmp), 0x5a3ba9 |
+
+Anniversary adds a 16:10 widescreen mode, kept in a second global
+(0x69abb0). With widescreen off, the viewport scale is 1, as in Legend.
+VR forces widescreen off in both games through the `Widescreen`
+registry value under the game's own key, so the mode does not matter.
+
+`--fov 100` widens the Peru view, and nothing is missing at the edges.
+Head tracking and immersive VR install their hooks, but they have only
+been tested with a headset on Legend.
+
 ## Setup dialog and fullscreen
 
 Before every start, Anniversary sets its rendering settings to
@@ -70,6 +97,5 @@ Measured with the offscreen driver on the RX 6700 at 1280x720:
 
 Not done yet:
 
-- Camera, FOV and immersive VR hooks. `wins_tr7_camera.zig` only has
-  Legend addresses.
+- Head tracking and immersive VR tested with a headset.
 - A WINS build of the menu hook's TRAE target.

@@ -376,11 +376,12 @@ fn regKeyHasAny(full: []const u8) bool {
     return false;
 }
 
-pub var tr7_vr_widescreen_override = false;
+/// The game's settings key while VR forces its Widescreen value to 0.
+pub var tr7_vr_widescreen_key: ?[]const u8 = null;
 
 fn tr7Widescreen(path: []const u8, name: []const u8) bool {
-    return tr7_vr_widescreen_override and std.mem.eql(u8, name, "widescreen") and
-        std.mem.eql(u8, path, "hkcu\\software\\crystal dynamics\\tomb raider: legend");
+    const key = tr7_vr_widescreen_key orelse return false;
+    return std.mem.eql(u8, name, "widescreen") and std.mem.eql(u8, path, key);
 }
 
 fn regReadValue(kind: u32, bytes: []const u8, value_type: ?*u32, data: ?[*]u8, length: ?*u32) i32 {

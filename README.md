@@ -29,11 +29,13 @@ Saves go to `~/.local/state/tomb-raider-legend` and options to
 ```sh
 nix run .#anniversary                     # default install location
 nix run .#anniversary -- --fullscreen --resolution 1920x1080
+nix run .#anniversary -- --fov 90 --vr    # same camera and VR options as Legend
 ```
 
 It keeps saves and options in `tomb-raider-anniversary` directories.
-The virtual screen (`--vr`) works. Immersive VR, the FOV override and
-the menu hook are Legend-only for now. See
+The virtual screen (`--vr`) and the FOV override work. Head tracking
+and immersive VR share Legend's hooks but are untested with a headset,
+and the menu hook is Legend-only for now. See
 [Anniversary](docs/anniversary.md).
 
 ## Layout

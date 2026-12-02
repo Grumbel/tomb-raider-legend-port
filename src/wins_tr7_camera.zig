@@ -1,15 +1,60 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: MIT
 
-//! Camera hooks for the digest-verified Legend 1.2 image.
+//! Camera hooks for the digest-verified Legend 1.2 and Anniversary images.
+//! Both games share the camera code and the layout of the camera struct;
+//! only the addresses differ.
 const std = @import("std");
 const xr = @import("wins_xr.zig");
 
 const image_base = 0x00400000;
-const main_camera = 0x010fc660;
-const build_transform = 0x0048e100;
-const build_frustum = 0x0048e430;
-const set_draw_projection = 0x00402b00;
+
+/// Where one game keeps its camera code.
+pub const Addresses = struct {
+    main_camera: usize,
+    /// Rebuilds the camera's view matrices from its position and angles.
+    build_transform: usize,
+    /// Builds the view volume and projection distance from those matrices.
+    build_frustum: usize,
+    /// Stores the projection distance for the draw code.
+    set_draw_projection: usize,
+    /// The `mov al,[esp+4]` that reads CAMERA_SetWideScreen's argument, as
+    /// an image offset.
+    widescreen_argument: usize,
+    /// The main camera's transform calls, each paired with the frustum call
+    /// that follows it.
+    transform_calls: [5]usize,
+    frustum_calls: [5]usize,
+    /// The one frustum call that is a tail jump.
+    frustum_jump: usize,
+};
+
+pub const legend: Addresses = .{
+    .main_camera = 0x010fc660,
+    .build_transform = 0x0048e100,
+    .build_frustum = 0x0048e430,
+    .set_draw_projection = 0x00402b00,
+    .widescreen_argument = 0xca36,
+    .transform_calls = .{ 0x44fe79, 0x452452, 0x47e709, 0x48065f, 0x5a4280 },
+    .frustum_calls = .{ 0x44fe92, 0x45246b, 0x47e722, 0x480681, 0x5a4299 },
+    .frustum_jump = 0x480681,
+};
+
+pub const anniversary: Addresses = .{
+    .main_camera = 0x00850670,
+    .build_transform = 0x00491b70,
+    .build_frustum = 0x00491ea0,
+    .set_draw_projection = 0x00402b30,
+    .widescreen_argument = 0xd796,
+    .transform_calls = .{ 0x452489, 0x454dd3, 0x481899, 0x483909, 0x5a3b90 },
+    .frustum_calls = .{ 0x4524a2, 0x454dec, 0x4818b2, 0x48392b, 0x5a3ba9 },
+    .frustum_jump = 0x48392b,
+};
+
+var main_camera: usize = 0;
+var build_transform: usize = 0;
+var build_frustum: usize = 0;
+var set_draw_projection: usize = 0;
 const projection_distance = 0x2b4;
 const view_matrices = [_]usize{ 0x120, 0x160, 0x1a0 };
 
@@ -48,11 +93,15 @@ const Hook = struct {
     }
 };
 
-pub fn install(image: []u8) void {
+pub fn install(image: []u8, game: *const Addresses) void {
+    main_camera = game.main_camera;
+    build_transform = game.build_transform;
+    build_frustum = game.build_frustum;
+    set_draw_projection = game.set_draw_projection;
     if (xr.requested()) {
         // CAMERA_SetWideScreen is also used when the options menu changes
         // the setting. Force its argument to false for the VR camera.
-        const input = image[0xca36..][0..4];
+        const input = image[game.widescreen_argument..][0..4];
         if (std.mem.eql(u8, input, &.{ 0x8a, 0x44, 0x24, 0x04 }))
             input.* = .{ 0x30, 0xc0, 0x90, 0x90 };
     }
@@ -65,20 +114,12 @@ pub fn install(image: []u8) void {
             std.debug.print("[WINS:TR7 camera] reference horizontal FOV {d} degrees\n", .{degrees});
         } else std.debug.print("[WINS:TR7 camera] FOV must be between 35 and 120 degrees\n", .{});
     }
-    const transform_hooks = [_]Hook{
-        .{ .site = 0x44fe79, .target = build_transform, .replacement = trackedTransform },
-        .{ .site = 0x452452, .target = build_transform, .replacement = trackedTransform },
-        .{ .site = 0x47e709, .target = build_transform, .replacement = trackedTransform },
-        .{ .site = 0x48065f, .target = build_transform, .replacement = trackedTransform },
-        .{ .site = 0x5a4280, .target = build_transform, .replacement = trackedTransform },
-    };
-    const fov_hooks = [_]Hook{
-        .{ .site = 0x44fe92, .target = build_frustum, .replacement = adjustedFrustum },
-        .{ .site = 0x45246b, .target = build_frustum, .replacement = adjustedFrustum },
-        .{ .site = 0x47e722, .target = build_frustum, .replacement = adjustedFrustum },
-        .{ .site = 0x480681, .opcode = 0xe9, .target = build_frustum, .replacement = adjustedFrustum },
-        .{ .site = 0x5a4299, .target = build_frustum, .replacement = adjustedFrustum },
-    };
+    var transform_hooks: [5]Hook = undefined;
+    var fov_hooks: [5]Hook = undefined;
+    for (game.transform_calls, game.frustum_calls, &transform_hooks, &fov_hooks) |t, f, *th, *fh| {
+        th.* = .{ .site = t, .target = build_transform, .replacement = trackedTransform };
+        fh.* = .{ .site = f, .opcode = if (f == game.frustum_jump) 0xe9 else 0xe8, .target = build_frustum, .replacement = adjustedFrustum };
+    }
     if (head_tracking) installHooks(&transform_hooks, image, "head tracking");
     if (focal_distance != null or xr.immersiveRequested()) installHooks(&fov_hooks, image, "field of view");
 }

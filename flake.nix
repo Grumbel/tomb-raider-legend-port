@@ -332,6 +332,12 @@
                                           Height: 480-4096.
             --vr                         Show a stereo virtual screen in an OpenXR
                                           headset. Set WINS_STEREO=0 for mono.
+            --vr-immersive               Use the headset projection and tracking
+                                          with the game's third-person camera.
+            --vr-head-tracking           Enable VR and steer the game camera
+                                          with headset rotation.
+            --fov DEGREES                Override the game camera's reference
+                                          horizontal FOV (35-120 degrees).
             -h, --help                   Show this help and exit.
             --                           End option parsing.
 
@@ -348,10 +354,25 @@
                 export WINS_FULLSCREEN=1
                 shift
                 ;;
-              --vr)
+              --vr|--vr-head-tracking|--vr-immersive)
+                if [[ "$1" == --vr-head-tracking ]]; then
+                  export WINS_XR_HEAD_TRACKING=1
+                fi
+                if [[ "$1" == --vr-immersive ]]; then
+                  export WINS_XR_IMMERSIVE=1
+                fi
                 export WINS_XR=1
                 export WINS_STEREO="''${WINS_STEREO-parallel}"
                 shift
+                ;;
+              --fov)
+                if (( $# < 2 )) || [[ ! "$2" =~ ^[1-9][0-9]{1,2}$ ]] ||
+                    (( $2 < 35 || $2 > 120 )); then
+                  printf 'Expected a FOV of 35-120 degrees.\n%s\n' "$usage" >&2
+                  exit 2
+                fi
+                export WINS_TR7_FOV="$2"
+                shift 2
                 ;;
               --resolution)
                 if (( $# < 2 )) || [[ -z "$2" || "$2" == -* ]]; then

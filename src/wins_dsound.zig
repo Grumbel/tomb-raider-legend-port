@@ -245,6 +245,9 @@ pub const Buffer = extern struct {
     /// take it from the play cursor (Play, SetCurrentPosition).
     mix_frame: f64,
     mix_restart: bool,
+    /// Smoothed offset of `mix_frame` from the play cursor, in source frames
+    /// (see `followPlayCursor`).
+    mix_drift: f64,
 };
 
 pub var notify_signal_fn: ?*const fn (usize) void = null;
@@ -1757,6 +1760,39 @@ fn traceStart(b: *const Buffer, listener: ?*const Buffer, sp: [2]f32, gl: f32, g
     });
 }
 
+/// Keeps the mixer's read head of a looping buffer on the play cursor that
+/// GetCurrentPosition reports, and returns the factor for this pass's step.
+///
+/// The cursor runs on the monotonic clock (FMOD waits for it to move), while
+/// the mixer is paced by the sound server. Nothing else ties the two
+/// together, so every server underrun or stall leaves the mixer behind for
+/// the rest of the session. Legend streams through a 67 ms ring that it
+/// refills behind the cursor: once the head is far enough off, the mixer
+/// reads parts the game is rewriting, which is heard as constant crackle.
+///
+/// Small offsets are steered out by up to 0.2 % of pitch (3.5 cents, which
+/// is inaudible); a sustained offset over 25 ms is snapped in one go.
+fn followPlayCursor(b: *Buffer, align_: usize, frames: f64, rate: f64, now_ms: i64) f64 {
+    const elapsed: f64 = @floatFromInt(@max(now_ms - b.start_ms, 0));
+    const cursor = @as(f64, @floatFromInt(b.start_cursor / align_)) + elapsed * rate / 1000.0;
+    var off = @mod(b.mix_frame - cursor, frames);
+    if (off >= frames / 2) off -= frames;
+    // Pass timing jitters by a chunk or two; follow the mean over ~200 ms.
+    b.mix_drift += (off - b.mix_drift) * 0.05;
+    if (@abs(b.mix_drift) > rate * 0.025) {
+        resyncs += 1;
+        if (resyncs <= 20 or resyncs % 100 == 0)
+            std.debug.print("[WINS:DSound] mixer {d:.1} ms off the play cursor of a {d:.0} ms buffer; resynced ({d} so far)\n", .{ b.mix_drift * 1000.0 / rate, frames * 1000.0 / rate, resyncs });
+        b.mix_frame = @mod(b.mix_frame - b.mix_drift, frames);
+        b.mix_drift = 0;
+        return 1;
+    }
+    // Close the gap over about a second, within the pitch limit.
+    return 1 + std.math.clamp(-b.mix_drift / rate, -0.002, 0.002);
+}
+
+var resyncs: u32 = 0;
+
 fn mixerMain() void {
     // Keep host read-ahead well below the game's 67 ms streaming ring.
     // Three 10 ms chunks leave room for both scheduling and ring refills.
@@ -1791,9 +1827,11 @@ fn mixerMain() void {
             if (b.mix_restart) {
                 b.mix_restart = false;
                 b.mix_frame = @as(f64, @floatFromInt(b.start_cursor / align_));
+                b.mix_drift = 0;
             }
             const rate: f64 = @floatFromInt(if (b.frequency != 0) b.frequency else b.wfx.nSamplesPerSec);
-            const step = (rate * dopplerRatio(b, listener)) / @as(f64, @floatFromInt(MIX_RATE));
+            var step = (rate * dopplerRatio(b, listener)) / @as(f64, @floatFromInt(MIX_RATE));
+            if (b.looping and b.i3d.vtbl == null) step *= followPlayCursor(b, align_, frames, rate, nowMs());
             const g = audio.gains(b.volume, b.pan);
             const sp = spatial(b, listener);
             const gl = g[0] * sp[0] * master;
@@ -2236,4 +2274,32 @@ test "the play cursor advances with wall-clock time, not with mixer writes" {
     try std.testing.expect(dist < 192000 / 40); // within 25 ms of drift
     // The mixer was never started here: it must not be a prerequisite.
     try std.testing.expect(!g_mixer_started.load(.acquire));
+}
+test "the mixer head of a looping stream follows the play cursor" {
+    // Legend's 67 ms streaming ring at 44.1 kHz. The server first stalls
+    // 40 ms behind the cursor, then runs its clock 0.1 % slow for a minute.
+    var b = std.mem.zeroes(Buffer);
+    const rate: f64 = 44100;
+    const frames: f64 = 2944;
+    b.start_ms = 1000;
+    b.mix_frame = @mod(-0.040 * rate, frames);
+    const resyncs_before = resyncs;
+    var t: f64 = 1000;
+    var worst_late: f64 = 0;
+    var pass: usize = 0;
+    while (pass < 6000) : (pass += 1) {
+        const now: i64 = @intFromFloat(t);
+        const factor = followPlayCursor(&b, 4, frames, rate, now);
+        try std.testing.expect(factor >= 0.998 and factor <= 1.002);
+        b.mix_frame = @mod(b.mix_frame + @as(f64, MIX_FRAMES) * rate / MIX_RATE * factor, frames);
+        t += 10.0 * 1.001;
+        if (pass >= 5000) {
+            const cursor = @as(f64, @floatFromInt(@as(i64, @intFromFloat(t)) - b.start_ms)) * rate / 1000.0;
+            var off = @mod(b.mix_frame - cursor, frames);
+            if (off >= frames / 2) off -= frames;
+            worst_late = @max(worst_late, @abs(off) * 1000.0 / rate);
+        }
+    }
+    try std.testing.expectEqual(resyncs_before + 1, resyncs); // one snap for the stall
+    try std.testing.expect(worst_late < 2.0); // then held within 2 ms
 }

@@ -459,8 +459,7 @@ var g_camera_sampled = false;
 var g_camera: ?GameCamera = null;
 var g_system: u64 = 0;
 var g_format: i64 = 0;
-/// Formats to try, sRGB first. SteamVR lists GL_RGBA8 and then
-/// glGenTextures fails inside xrCreateSwapchain (GL_INVALID_ENUM).
+/// Formats to try, sRGB first.
 var g_format_tries: [4]i64 = .{ 0, 0, 0, 0 };
 var g_format_try_count: u32 = 0;
 var g_view_resize_pending = false;
@@ -516,6 +515,7 @@ const Swapchain = struct {
         while (tried < g_format_try_count) : (tried += 1) {
             g_format = g_format_tries[tried];
             info.format = g_format;
+            clearGlErrors("xrCreateSwapchain");
             result = x.xrCreateSwapchain(g_session, &info, &sc.handle);
             if (result >= 0) break;
             std.debug.print("[WINS:XR] swapchain format 0x{x} was rejected ({d})\n", .{ g_format, result });
@@ -725,7 +725,7 @@ fn sampleCamera(raw: ?*anyopaque) void {
     if (g_state != .running or g_head_space == 0) return;
     if (g_immersive and g_waited_frame == null) {
         pollEvents();
-        if (g_state != .running or !frameDue(nowNs())) return;
+        if (g_state != .running) return;
         g_waited_frame = waitFrame() orelse return;
         g_camera_time = g_waited_frame.?.state.predictedDisplayTime;
     }
@@ -1047,6 +1047,7 @@ fn setup() bool {
 
     const binding = graphicsBinding() orelse return false;
     std.debug.print("[WINS:XR] creating the session (display {*}, visual 0x{x}, drawable 0x{x})\n", .{ binding.xDisplay, binding.visualid, binding.glxDrawable });
+    clearGlErrors("xrCreateSession");
     if (!check(x.xrCreateSession(g_instance, &.{ .next = &binding, .systemId = g_system }, &g_session), "xrCreateSession")) return false;
     if (!check(x.xrCreateReferenceSpace(g_session, &.{ .referenceSpaceType = REFERENCE_SPACE_TYPE_LOCAL }, &g_space), "xrCreateReferenceSpace")) return false;
 
@@ -1063,9 +1064,9 @@ fn setup() bool {
     std.debug.print("[WINS:XR] swapchain formats:", .{});
     for (listed) |f| std.debug.print(" 0x{x}", .{f});
     std.debug.print("\n", .{});
-    // SteamVR on Linux creates GL_SRGB8_ALPHA8 and GL_SRGB8. GL_RGBA8 is
-    // listed and then rejected: glGenTextures inside the runtime raises
-    // GL_INVALID_ENUM and xrCreateSwapchain returns XR_ERROR_RUNTIME_FAILURE.
+    // SteamVR on Linux offers GL_SRGB8_ALPHA8, GL_SRGB8 and GL_RGBA8.
+    // (Its "GL_INVALID_ENUM in glGenTextures" failures were an error the
+    // game left pending; see clearGlErrors.)
     // The projection draw leaves GL_FRAMEBUFFER_SRGB off. The shader writes
     // display-referred bytes, and enabling the encode lifts them: Legend's
     // brightness 0, contrast 0 is already brighter on the panel than the
@@ -1407,8 +1408,28 @@ fn viewRelativeToHead(view: View, head: Pose) View {
     return relative;
 }
 
+/// vrclient checks glGetError after its own GL calls in the game's context,
+/// so an error the game left pending makes a runtime call look failed to
+/// it (it logs "SXR_GL_CHECK: error:0x500 ... glGenTextures" and drops a
+/// swapchain image). Drains the pending errors before handing the context
+/// to the runtime, and logs the first few to find where they come from.
+var g_gl_errors_logged: u32 = 0;
+fn clearGlErrors(before: []const u8) void {
+    const gl = &host.gl;
+    var n: u32 = 0;
+    while (n < 16) : (n += 1) {
+        const e = gl.glGetError();
+        if (e == 0) break;
+        if (g_gl_errors_logged < 8) {
+            g_gl_errors_logged += 1;
+            std.debug.print("[WINS:XR] pending GL error 0x{x} before {s}\n", .{ e, before });
+        }
+    }
+}
+
 fn renderView(sc: *const Swapchain, view: View, eye: Eye, source: ?ImmersiveSource) bool {
     var index: u32 = 0;
+    clearGlErrors("xrAcquireSwapchainImage");
     if (!check(x.xrAcquireSwapchainImage(sc.handle, &.{ .type = TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }, &index), "xrAcquireSwapchainImage")) return false;
     // A timeout does not make the image writable. Retry the same wait.
     while (true) {
@@ -1441,6 +1462,7 @@ fn renderView(sc: *const Swapchain, view: View, eye: Eye, source: ?ImmersiveSour
         gl.glDrawArrays(0x0004, 0, 3); // GL_TRIANGLES
     } else std.debug.print("[WINS:XR] projection framebuffer is incomplete\n", .{});
     gl.glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    clearGlErrors("xrReleaseSwapchainImage");
     return check(x.xrReleaseSwapchainImage(sc.handle, &.{ .type = TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO }), "xrReleaseSwapchainImage") and complete;
 }
 
@@ -1509,127 +1531,6 @@ fn resizeProjection(game_w: u32, game_h: u32) void {
     });
 }
 
-/// SteamVR's vrclient leaks GPU buffers while its compositor takes no
-/// frames from the game: while the headset is in SteamVR standby (the game
-/// started before ALVR's headset client connected), and for an XR session
-/// created a second time in one process. Every frame then leaves about six
-/// /dev/dri mappings behind, pairs of 80 KiB and 16 KiB that look like a
-/// RADV command buffer, even with xrWaitFrame answering shouldRender = 0
-/// and xrEndFrame given no layers. At 75 frames a second that is 450
-/// mappings a second, until the 32-bit address space is full and RADV
-/// crashes at address 0x4 (three crashes, 95 to 136 s after standby
-/// began). Once the compositor takes frames again, the stuck work finishes
-/// and the mappings are freed. Destroying the session meanwhile hangs in a
-/// GPU wait until then, and a session created again never reaches the
-/// headset, so the session is kept.
-///
-/// While the runtime says not to render, the frame loop runs once a second (`idle_frame_ns`),
-/// and the window keeps its own pace. That cuts the leak from 450 to about
-/// 6 mappings a second. Full rate returns with the first frame the runtime
-/// wants rendered. The guard counts the mappings every two seconds, logs
-/// them while they are high and moving, and if they ever pass `leak_cap`
-/// it leaves OpenXR alone for the rest of the run instead of crashing. WINS_XR_LEAK_GUARD=0 turns the guard off.
-const idle_frame_ns: u64 = 1_000_000_000;
-const leak_check_period_ns: u64 = 2_000_000_000;
-const leak_margin: u32 = 1000;
-const leak_cap: u32 = 30000;
-var g_idle_until: u64 = 0;
-var g_idle_logged = false;
-var g_leak_next_check: u64 = 0;
-var g_leak_baseline: ?u32 = null;
-var g_leak_last: u32 = 0;
-/// OpenXR was abandoned: its calls would hang, so shutdown skips them.
-var g_leak_abandoned = false;
-var g_leak_buf: [64 * 1024]u8 = undefined;
-
-extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
-
-/// Whether the frame loop may run now, or is held to one frame a second.
-fn frameDue(now: u64) bool {
-    return g_waited_frame != null or now >= g_idle_until;
-}
-
-/// Called after each xrWaitFrame: holds the loop back while the runtime
-/// takes no frames.
-fn noteFrameState(fs: *const FrameState, now: u64) void {
-    const idle = fs.shouldRender == 0;
-    g_idle_until = if (idle) now + idle_frame_ns else 0;
-    if (idle != g_idle_logged) {
-        g_idle_logged = idle;
-        std.debug.print("[WINS:XR] {s}\n", .{if (idle) "the runtime takes no frames; slowing the headset loop to one frame a second" else "the runtime takes frames again; headset loop at full rate"});
-    }
-}
-
-/// Paces a present that skipped the headset loop to the display period, so
-/// the game does not race.
-fn idleSleep(t0: u64) void {
-    const period: u64 = 13_333_333;
-    const last = g_stats.last_present;
-    if (last == 0 or t0 >= last + period) return;
-    const ns = last + period - t0;
-    _ = nanosleep(&.{ .sec = 0, .nsec = @intCast(ns) }, null);
-}
-
-/// Counts the lines of /proc/self/maps that map /dev/dri. The file can pass
-/// 4 MB while the leak runs, so it is streamed through a fixed buffer.
-fn driMappings() ?u32 {
-    const linux = std.os.linux;
-    const fd = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY }, 0);
-    if (linux.errno(fd) != .SUCCESS) return null;
-    defer _ = linux.close(@intCast(fd));
-    const needle = "/dev/dri/";
-    var count: u32 = 0;
-    var kept: usize = 0; // tail of the last read, for a needle cut in two
-    while (true) {
-        const n = linux.read(@intCast(fd), g_leak_buf[kept..].ptr, g_leak_buf.len - kept);
-        switch (linux.errno(n)) {
-            .SUCCESS => {},
-            .INTR => continue,
-            else => return null,
-        }
-        if (n == 0) return count;
-        const data = g_leak_buf[0 .. kept + n];
-        var pos: usize = 0;
-        while (std.mem.indexOfPos(u8, data, pos, needle)) |at| {
-            count += 1;
-            pos = at + needle.len;
-        }
-        kept = @min(needle.len - 1, data.len - pos);
-        std.mem.copyForwards(u8, g_leak_buf[0..kept], data[data.len - kept ..]);
-    }
-}
-
-fn leakGuard(now: u64) void {
-    if (now < g_leak_next_check) return;
-    g_leak_next_check = now + leak_check_period_ns;
-    if (getenv("WINS_XR_LEAK_GUARD")) |v| {
-        if (std.mem.eql(u8, std.mem.span(v), "0")) return;
-    }
-    const count = driMappings() orelse return;
-    defer g_leak_last = count;
-    const baseline = g_leak_baseline orelse {
-        g_leak_baseline = count;
-        return;
-    };
-    if (count >= leak_cap) {
-        std.debug.print("[WINS:XR] {d} /dev/dri mappings; leaving OpenXR alone before the address space runs out, showing the window only\n", .{count});
-        g_leak_abandoned = true;
-        g_state = .off;
-        return;
-    }
-    if (count < baseline) g_leak_baseline = count;
-    // Report the count while it is high and moving, to see what the leak
-    // does in each runtime state.
-    if (count >= baseline + leak_margin and count != g_leak_last) {
-        std.debug.print("[WINS:XR] /dev/dri mappings {d} ({d:.0}/s; baseline {d}); runtime {s}\n", .{
-            count,
-            @as(f64, @floatFromInt(@as(i64, count) - g_leak_last)) * 1e9 / @as(f64, @floatFromInt(leak_check_period_ns)),
-            baseline,
-            if (g_idle_logged) "takes no frames" else "takes frames",
-        });
-    }
-}
-
 /// Hand the finished frame to the headset: one image for both eyes, or one
 /// per eye. Waits for the headset's next frame, which paces the game to the
 /// display. Leaves GL_DRAW_FRAMEBUFFER bound to 0 after rendering.
@@ -1647,25 +1548,15 @@ pub fn present(left: Eye, right: Eye) void {
         }
     }
     if (g_state == .off) return;
-    if (g_immersive) {
-        leakGuard(nowNs());
-        if (g_state == .off) return;
-    }
     pollEvents();
     if (g_state != .running) return;
 
     const t0 = nowNs();
-    if (!frameDue(t0)) {
-        idleSleep(t0);
-        g_stats.last_present = nowNs();
-        return;
-    }
     if (g_stats.last_present != 0) g_stats.between_max = @max(g_stats.between_max, t0 - g_stats.last_present);
     resizeProjection(eyes[0].width, eyes[0].height);
     const waited = g_waited_frame orelse waitFrame() orelse return;
     g_waited_frame = null;
     const fs = waited.state;
-    noteFrameState(&fs, nowNs());
     if (!g_immersive) g_camera_time = fs.predictedDisplayTime + fs.predictedDisplayPeriod;
     g_camera_sampled = false;
     const t1 = nowNs();
@@ -1679,6 +1570,7 @@ pub fn present(left: Eye, right: Eye) void {
         printStats(t);
     }
     if (fs.shouldRender == 0) g_stats.no_render += 1;
+    clearGlErrors("xrBeginFrame");
     if (!check(x.xrBeginFrame(g_session, &.{ .type = TYPE_FRAME_BEGIN_INFO }), "xrBeginFrame")) return;
 
     var views: [2]View = @splat(.{});
@@ -1734,6 +1626,7 @@ pub fn present(left: Eye, right: Eye) void {
     const t3 = nowNs();
     g_stats.acquire += t3 - t2;
     const end: FrameEndInfo = .{ .displayTime = fs.predictedDisplayTime, .layerCount = @intFromBool(rendered), .layers = if (rendered) &layers else null };
+    clearGlErrors("xrEndFrame");
     if (check(x.xrEndFrame(g_session, &end), "xrEndFrame") and rendered) {
         g_frames += 1;
         if (g_frames == 1) std.debug.print("[WINS:XR] first projection frame submitted\n", .{});
@@ -1757,7 +1650,6 @@ pub fn present(left: Eye, right: Eye) void {
 
 /// Close the session before the GL context goes away.
 pub fn shutdown() void {
-    if (g_leak_abandoned) return;
     if (g_state == .idle or g_state == .running) {
         if (g_state == .running) _ = x.xrRequestExitSession(g_session);
         teardown();

@@ -148,6 +148,17 @@ driver unless `SDL_VIDEO_DRIVER` says otherwise. On Wayland this runs
 under XWayland. If OpenXR cannot start, the log says why
 (`[WINS:XR] ...`) and the game runs in the window only.
 
+vrclient runs its GL work in the game's context and checks
+`glGetError` after its own calls. The game's renderer leaves errors
+pending (a `GL_INVALID_ENUM` on most frames), and vrclient took them as
+its own failures: `SXR_GL_CHECK: error:0x500 ... glGenTextures` in
+`xrclient_winrun32.txt`, followed by a swapchain image that was never
+created and a rejected sRGB format. The session then leaked about six
+GPU buffer mappings (`/dev/dri`) per frame until the 32-bit address
+space ran out and RADV crashed, and vrcompositor counted nearly every
+present as "Timed out". `clearGlErrors` drains the pending errors
+before each OpenXR call that can touch GL.
+
 The OpenXR projection layer contains the game screen and its dark
 surroundings. Each eye uses a swapchain at the runtime's recommended
 resolution, with the eye pose and field of view sampled for that frame.
@@ -163,11 +174,8 @@ presents before the game image follows it, so a drag does not rebuild
 every render target on each step.
 
 The headset and the desktop mirror show the same 8-bit image. That
-image is already display-referred. SteamVR on Linux can create
-`GL_SRGB8_ALPHA8` and `GL_SRGB8`. It also lists `GL_RGBA8`, then
-`glGenTextures` inside `xrCreateSwapchain` raises `GL_INVALID_ENUM`
-and the call returns `XR_ERROR_RUNTIME_FAILURE`. The session therefore
-uses an sRGB swapchain. The projection draw leaves `GL_FRAMEBUFFER_SRGB` off. The shader
+image is already display-referred. The session uses an sRGB swapchain
+(`GL_SRGB8_ALPHA8`, else `GL_SRGB8`). The projection draw leaves `GL_FRAMEBUFFER_SRGB` off. The shader
 writes the display byte, and encoding it again makes every ramp
 setting brighter than the same bytes in the window. Legend's
 brightness and contrast call `SetGammaRamp`. The ramp is a lookup on

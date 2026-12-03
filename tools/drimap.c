@@ -7,7 +7,8 @@
 // /dev/dri mappings (42,000 after 70 s) and then crashed in RADV. This
 // prints the live mappings per length every 5 s, and a backtrace for each
 // length the first time it passes 200 live mappings, which names the
-// caller that keeps them.
+// caller that keeps them. (That leak was a GL error the game left
+// pending for vrclient; see clearGlErrors in src/wins_xr.zig.)
 //
 //   nix shell nixpkgs#pkgsi686Linux.gcc -c \
 //     gcc -O1 -fPIC -shared -o libdrimap.so tools/drimap.c -ldl -lpthread

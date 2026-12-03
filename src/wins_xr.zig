@@ -725,7 +725,7 @@ fn sampleCamera(raw: ?*anyopaque) void {
     if (g_state != .running or g_head_space == 0) return;
     if (g_immersive and g_waited_frame == null) {
         pollEvents();
-        if (g_state != .running) return;
+        if (g_state != .running or !frameDue(nowNs())) return;
         g_waited_frame = waitFrame() orelse return;
         g_camera_time = g_waited_frame.?.state.predictedDisplayTime;
     }
@@ -1509,39 +1509,68 @@ fn resizeProjection(game_w: u32, game_h: u32) void {
     });
 }
 
-/// SteamVR's vrclient leaks GPU buffers while the headset is in SteamVR
-/// standby, for instance when the game starts before ALVR's headset client
-/// has connected. Each submitted frame queues a copy that waits for the
-/// compositor, which does not take frames in standby, so the copy never
-/// runs. Its command buffer, a pair of 80 KiB and 16 KiB /dev/dri mappings,
-/// stays allocated: about 450 mappings a second, until the 32-bit address
-/// space is full and RADV crashes at address 0x4 (three crashes, 95 to 136 s
-/// after standby began). Tearing the session down then hangs in a GPU wait
-/// for those copies, so a restart is no way out.
+/// SteamVR's vrclient leaks GPU buffers while its compositor takes no
+/// frames from the game: while the headset is in SteamVR standby (the game
+/// started before ALVR's headset client connected), and for an XR session
+/// created a second time in one process. Every frame then leaves about six
+/// /dev/dri mappings behind, pairs of 80 KiB and 16 KiB that look like a
+/// RADV command buffer, even with xrWaitFrame answering shouldRender = 0
+/// and xrEndFrame given no layers. At 75 frames a second that is 450
+/// mappings a second, until the 32-bit address space is full and RADV
+/// crashes at address 0x4 (three crashes, 95 to 136 s after standby
+/// began). Once the compositor takes frames again, the stuck work finishes
+/// and the mappings are freed. Destroying the session meanwhile hangs in a
+/// GPU wait until then, and a session created again never reaches the
+/// headset, so the session is kept.
 ///
-/// The guard counts the mappings every two seconds. Once they climb well
-/// above the session's baseline it stops rendering into the headset and
-/// ends frames without layers. Every check it renders one probe frame; if
-/// the count has not grown by the next check, the compositor took the
-/// probe and rendering resumes. A probe that sticks costs one command
-/// buffer every two seconds instead of hundreds. If the count still climbs
-/// with nothing rendered, OpenXR is left alone for the rest of the run and
-/// only the window is shown. WINS_XR_LEAK_GUARD=0 turns the guard off.
+/// While the runtime says not to render, or while the guard below sees
+/// the mappings climb, the frame loop runs once a second (`idle_frame_ns`),
+/// and the window keeps its own pace. That cuts the leak from 450 to about
+/// 6 mappings a second. Full rate returns with the first frame the runtime
+/// wants rendered. The guard counts the mappings every two seconds, and if
+/// they ever pass `leak_cap` it leaves OpenXR alone for the rest of the run
+/// instead of crashing. WINS_XR_LEAK_GUARD=0 turns the guard off.
+const idle_frame_ns: u64 = 1_000_000_000;
 const leak_check_period_ns: u64 = 2_000_000_000;
 const leak_margin: u32 = 1000;
-/// Growth per check allowed while paused, for the probe and noise.
-const leak_paused_slack: u32 = 64;
+const leak_cap: u32 = 30000;
+var g_idle_until: u64 = 0;
+var g_idle_logged = false;
 var g_leak_next_check: u64 = 0;
 var g_leak_baseline: ?u32 = null;
 var g_leak_last: u32 = 0;
 var g_leak_paused = false;
-/// Set for the one frame that probes whether the compositor takes frames.
-var g_leak_probe = false;
-/// Mappings just before the last probe frame.
-var g_leak_before_probe: ?u32 = null;
 /// OpenXR was abandoned: its calls would hang, so shutdown skips them.
 var g_leak_abandoned = false;
 var g_leak_buf: [64 * 1024]u8 = undefined;
+
+extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
+
+/// Whether the frame loop may run now, or is held to one frame a second.
+fn frameDue(now: u64) bool {
+    return g_waited_frame != null or now >= g_idle_until;
+}
+
+/// Called after each xrWaitFrame: holds the loop back while the runtime
+/// takes no frames.
+fn noteFrameState(fs: *const FrameState, now: u64) void {
+    const idle = fs.shouldRender == 0 or g_leak_paused;
+    g_idle_until = if (idle) now + idle_frame_ns else 0;
+    if (idle != g_idle_logged) {
+        g_idle_logged = idle;
+        std.debug.print("[WINS:XR] {s}\n", .{if (idle) "the runtime takes no frames; slowing the headset loop to one frame a second" else "the runtime takes frames again; headset loop at full rate"});
+    }
+}
+
+/// Paces a present that skipped the headset loop to the display period, so
+/// the game does not race.
+fn idleSleep(t0: u64) void {
+    const period: u64 = 13_333_333;
+    const last = g_stats.last_present;
+    if (last == 0 or t0 >= last + period) return;
+    const ns = last + period - t0;
+    _ = nanosleep(&.{ .sec = 0, .nsec = @intCast(ns) }, null);
+}
 
 /// Counts the lines of /proc/self/maps that map /dev/dri. The file can pass
 /// 4 MB while the leak runs, so it is streamed through a fixed buffer.
@@ -1573,7 +1602,6 @@ fn driMappings() ?u32 {
 }
 
 fn leakGuard(now: u64) void {
-    g_leak_probe = false;
     if (now < g_leak_next_check) return;
     g_leak_next_check = now + leak_check_period_ns;
     if (getenv("WINS_XR_LEAK_GUARD")) |v| {
@@ -1585,28 +1613,23 @@ fn leakGuard(now: u64) void {
         g_leak_baseline = count;
         return;
     };
+    if (count >= leak_cap) {
+        std.debug.print("[WINS:XR] {d} /dev/dri mappings; leaving OpenXR alone before the address space runs out, showing the window only\n", .{count});
+        g_leak_abandoned = true;
+        g_state = .off;
+        return;
+    }
     if (!g_leak_paused) {
         if (count < baseline) g_leak_baseline = count;
         if (count < baseline + leak_margin or count <= g_leak_last) return;
-        std.debug.print("[WINS:XR] /dev/dri mappings climbed from {d} to {d}: the compositor is not taking frames (headset in standby?); pausing the headset image\n", .{ baseline, count });
+        std.debug.print("[WINS:XR] /dev/dri mappings climbed from {d} to {d}: the compositor takes no frames\n", .{ baseline, count });
         g_leak_paused = true;
-    } else if (g_leak_before_probe) |before| {
-        if (count <= before) {
-            std.debug.print("[WINS:XR] the compositor takes frames again; resuming the headset image ({d} mappings stay leaked)\n", .{count -| baseline});
-            g_leak_paused = false;
-            g_leak_before_probe = null;
-            g_leak_baseline = count;
-            return;
-        }
-        if (count > before + leak_paused_slack) {
-            std.debug.print("[WINS:XR] /dev/dri mappings still climb ({d} to {d}) without rendering; leaving OpenXR alone and showing the window only\n", .{ before, count });
-            g_leak_abandoned = true;
-            g_state = .off;
-            return;
-        }
+        g_idle_until = now + idle_frame_ns;
+    } else if (count <= g_leak_last) {
+        std.debug.print("[WINS:XR] /dev/dri mappings hold at {d}; resuming\n", .{count});
+        g_leak_paused = false;
+        g_leak_baseline = @min(baseline, count);
     }
-    g_leak_before_probe = count;
-    g_leak_probe = true;
 }
 
 /// Hand the finished frame to the headset: one image for both eyes, or one
@@ -1634,11 +1657,17 @@ pub fn present(left: Eye, right: Eye) void {
     if (g_state != .running) return;
 
     const t0 = nowNs();
+    if (!frameDue(t0)) {
+        idleSleep(t0);
+        g_stats.last_present = nowNs();
+        return;
+    }
     if (g_stats.last_present != 0) g_stats.between_max = @max(g_stats.between_max, t0 - g_stats.last_present);
     resizeProjection(eyes[0].width, eyes[0].height);
     const waited = g_waited_frame orelse waitFrame() orelse return;
     g_waited_frame = null;
     const fs = waited.state;
+    noteFrameState(&fs, nowNs());
     if (!g_immersive) g_camera_time = fs.predictedDisplayTime + fs.predictedDisplayPeriod;
     g_camera_sampled = false;
     const t1 = nowNs();
@@ -1680,8 +1709,7 @@ pub fn present(left: Eye, right: Eye) void {
     const proj: CompositionLayerProjection = .{ .space = g_space, .viewCount = proj_views.len, .views = &proj_views };
     const layers = [_]*const anyopaque{&proj};
     var rendered = false;
-    const can_render = valid_views and eyes[0].width != 0 and eyes[0].height != 0 and
-        (!g_leak_paused or g_leak_probe);
+    const can_render = valid_views and eyes[0].width != 0 and eyes[0].height != 0;
     if (can_render) {
         beginProjection();
         defer endProjection();

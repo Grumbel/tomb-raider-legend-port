@@ -7102,6 +7102,8 @@ fn GetProcAddress(hModule: usize, lpProcName: ?[*:0]const u8) callconv(W) ?*cons
                 if (std.mem.eql(u8, slice, "WINS_SetVrComfortFlags")) return @ptrCast(&xr.setComfortFlags);
                 if (std.mem.eql(u8, slice, "WINS_GetVrWorldScale")) return @ptrCast(&xr.getWorldScale);
                 if (std.mem.eql(u8, slice, "WINS_SetVrWorldScale")) return @ptrCast(&xr.setWorldScale);
+                if (std.mem.eql(u8, slice, "WINS_GetVrHudScale")) return @ptrCast(&xr.getHudScale);
+                if (std.mem.eql(u8, slice, "WINS_SetVrHudScale")) return @ptrCast(&xr.setHudScale);
                 if (std.mem.eql(u8, slice, "WINS_SetVrMenuOpen")) return @ptrCast(&xr.setMenuOpen);
             }
         }

@@ -65,8 +65,9 @@ head motion can expose the source image's edge.
 The HUD gets a layer of its own (Legend only). The game lays out its 2D
 interface for 4:3 and stretches it over the whole image, so in the
 headset it would be too narrow and cut off at the lens edges. Immersive
-mode shows the layer as a 4:3 panel that follows the head, 0.6 times
-the height of the game image (`WINS_XR_HUD_SCALE`). The cutscene
+mode shows the layer as a 4:3 panel that follows the head, 0.5 times
+the height of the game image (`WINS_XR_HUD_SCALE`, or **HUD size** in
+the debug menu). The cutscene
 letterbox bars are not drawn. Screen fades and the markers drawn at
 points in the world (lock-on, caution, ledge-grab hand) stay in the game
 image. Menus and the pause menu are on the HUD panel too. The desktop
@@ -128,7 +129,7 @@ authored camera settings. The headset's optical FOV comes from OpenXR.
 | `WINS_XR` | off | `1` shows the game in the headset |
 | `WINS_XR_SCREEN_WIDTH` | `3.0` | Width of the virtual screen, in meters |
 | `WINS_XR_SCREEN_DISTANCE` | `2.5` | Distance of the virtual screen, in meters |
-| `WINS_XR_HUD_SCALE` | `0.6` | Height of the immersive HUD panel relative to the game image |
+| `WINS_XR_HUD_SCALE` | `0.5` | Height of the immersive HUD panel relative to the game image |
 | `WINS_XR_STATS` | `1` | `0` hides the per-second frame timings |
 | `XR_RUNTIME_JSON` | see below | OpenXR runtime manifest, which must be 32-bit |
 

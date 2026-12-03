@@ -47,7 +47,7 @@ index 2dc0649..ec5a092 100644
  }
  
  void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
-@@ -106,6 +121,72 @@ void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+@@ -106,6 +121,82 @@ void Menu::OnMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
  	}
  }
  
@@ -68,6 +68,8 @@ index 2dc0649..ec5a092 100644
 +	static const auto setFlags = reinterpret_cast<SetFlags>(VrMenuFunction("WINS_SetVrComfortFlags"));
 +	static const auto getScale = reinterpret_cast<GetFlags>(VrMenuFunction("WINS_GetVrWorldScale"));
 +	static const auto setScale = reinterpret_cast<SetFlags>(VrMenuFunction("WINS_SetVrWorldScale"));
++	static const auto getHud = reinterpret_cast<GetFlags>(VrMenuFunction("WINS_GetVrHudScale"));
++	static const auto setHud = reinterpret_cast<SetFlags>(VrMenuFunction("WINS_SetVrHudScale"));
 +	bool close = false;
 +	if (getFlags && setFlags && focus)
 +	{
@@ -105,6 +107,14 @@ index 2dc0649..ec5a092 100644
 +				if (ImGui::SliderInt("##WorldScale", &scale, 64, 2048, "%d units/m", ImGuiSliderFlags_Logarithmic))
 +					setScale(static_cast<DWORD>(scale));
 +			}
++			int hud = getHud && setHud ? static_cast<int>(getHud()) : 0;
++			if (hud != 0)
++			{
++				ImGui::TextUnformatted("HUD size");
++				ImGui::SetNextItemWidth(-FLT_MIN);
++				if (ImGui::SliderInt("##HudScale", &hud, 20, 200, "%d%%"))
++					setHud(static_cast<DWORD>(hud));
++			}
 +			close = ImGui::Button("Close menu");
 +			ImGui::TextWrapped("D-pad to move, A to select, B to close");
 +		}
@@ -120,7 +130,7 @@ index 2dc0649..ec5a092 100644
  void Menu::Draw() noexcept
  {
  	auto& modules = Hook::GetInstance().GetModules();
-@@ -129,6 +210,13 @@ void Menu::Draw() noexcept
+@@ -129,6 +220,13 @@ void Menu::Draw() noexcept
  	{
  		mod->OnDraw();
  	}
@@ -134,7 +144,7 @@ index 2dc0649..ec5a092 100644
  }
  
  void Menu::DrawMenu() noexcept
-@@ -151,6 +239,13 @@ void Menu::DrawMenu() noexcept
+@@ -151,6 +249,13 @@ void Menu::DrawMenu() noexcept
  
  void Menu::SetFocus(bool focus, bool dontHide) noexcept
  {

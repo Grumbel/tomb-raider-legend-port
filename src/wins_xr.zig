@@ -447,6 +447,22 @@ pub fn setWorldScale(scale: u32) callconv(.winapi) void {
     g_world_scale.store(@bitCast(bounded), .monotonic);
 }
 
+/// Height of the HUD panel relative to the game image, in percent. Atomic
+/// because the menu sets it from a guest thread.
+var g_hud_scale = std.atomic.Value(u32).init(50);
+const hud_scale_min = 20;
+const hud_scale_max = 200;
+
+/// 0 when the game has no HUD layer, so the menu hides the slider.
+pub fn getHudScale() callconv(.winapi) u32 {
+    if (!@import("wins_d3d9_gl.zig").hud_layer_enabled) return 0;
+    return g_hud_scale.load(.monotonic);
+}
+
+pub fn setHudScale(percent: u32) callconv(.winapi) void {
+    g_hud_scale.store(std.math.clamp(percent, hud_scale_min, hud_scale_max), .monotonic);
+}
+
 pub fn setMenuOpen(open: u32) callconv(.winapi) void {
     g_menu_open.store(open != 0, .monotonic);
 }
@@ -560,7 +576,6 @@ var g_gamma_on: host.GLint = -1;
 var g_hud_texture: host.GLuint = 0;
 var g_hud_uniform: host.GLint = -1;
 /// The HUD panel's height relative to the game image's.
-var g_hud_scale: f32 = 0.6;
 
 pub fn setHudLayer(tex: host.GLuint) void {
     g_hud_texture = tex;
@@ -1116,7 +1131,7 @@ fn setup() bool {
     if (!setupProjection()) return false;
     g_screen_width = envFloat("WINS_XR_SCREEN_WIDTH", g_screen_width);
     g_screen_distance = envFloat("WINS_XR_SCREEN_DISTANCE", g_screen_distance);
-    g_hud_scale = std.math.clamp(envFloat("WINS_XR_HUD_SCALE", g_hud_scale), 0.1, 2.0);
+    setHudScale(@intFromFloat(std.math.clamp(envFloat("WINS_XR_HUD_SCALE", 0.5), 0.0, 10.0) * 100 + 0.5));
     std.debug.print("[WINS:XR] session created (OpenGL {d}.{d} to {d}.{d}, format 0x{x}); screen {d} m wide at {d} m\n", .{
         req.minApiVersionSupported >> 48, (req.minApiVersionSupported >> 32) & 0xffff,
         req.maxApiVersionSupported >> 48, (req.maxApiVersionSupported >> 32) & 0xffff,
@@ -1495,7 +1510,7 @@ fn renderView(sc: *const Swapchain, view: View, eye: Eye, source: ?ImmersiveSour
         // whole image. The panel gives it back its shape.
         var hud = [4]f32{ 0, 0, @floatFromInt(@intFromBool(g_hud_texture != 0)), 0 };
         if (source) |game| {
-            hud[1] = g_hud_scale / game.projection[1];
+            hud[1] = @as(f32, @floatFromInt(g_hud_scale.load(.monotonic))) / 100 / game.projection[1];
             hud[0] = hud[1] * 4.0 / 3.0;
         }
         gl.glViewport(0, 0, @intCast(sc.width), @intCast(sc.height));

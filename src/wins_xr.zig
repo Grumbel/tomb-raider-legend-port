@@ -1509,25 +1509,38 @@ fn resizeProjection(game_w: u32, game_h: u32) void {
     });
 }
 
-/// SteamVR's vrclient sometimes leaks GPU buffers in immersive sessions: the
-/// /dev/dri mappings grow by about 500 a second, in pairs of 80 KiB and
-/// 16 KiB (the size of a RADV command buffer and its upload buffer), until
-/// the 32-bit address space is full and RADV crashes at address 0x4. Three
-/// crashes after 1.5 to 2.5 minutes, at about 45,000 mappings, in Legend and
-/// Anniversary. Most sessions never leak. The guard counts the mappings
-/// every two seconds and, once they climb far above the session's baseline,
-/// tears the XR session and instance down and creates them again, which
-/// lets vrclient release its Vulkan device. If the count does not fall
-/// after a restart, the headset is given up and the window stays.
-/// WINS_XR_LEAK_GUARD=0 turns the guard off.
+/// SteamVR's vrclient leaks GPU buffers while the headset is in SteamVR
+/// standby, for instance when the game starts before ALVR's headset client
+/// has connected. Each submitted frame queues a copy that waits for the
+/// compositor, which does not take frames in standby, so the copy never
+/// runs. Its command buffer, a pair of 80 KiB and 16 KiB /dev/dri mappings,
+/// stays allocated: about 450 mappings a second, until the 32-bit address
+/// space is full and RADV crashes at address 0x4 (three crashes, 95 to 136 s
+/// after standby began). Tearing the session down then hangs in a GPU wait
+/// for those copies, so a restart is no way out.
+///
+/// The guard counts the mappings every two seconds. Once they climb well
+/// above the session's baseline it stops rendering into the headset and
+/// ends frames without layers. Every check it renders one probe frame; if
+/// the count has not grown by the next check, the compositor took the
+/// probe and rendering resumes. A probe that sticks costs one command
+/// buffer every two seconds instead of hundreds. If the count still climbs
+/// with nothing rendered, OpenXR is left alone for the rest of the run and
+/// only the window is shown. WINS_XR_LEAK_GUARD=0 turns the guard off.
 const leak_check_period_ns: u64 = 2_000_000_000;
-const leak_margin: u32 = 4000;
-const leak_max_restarts: u32 = 3;
+const leak_margin: u32 = 1000;
+/// Growth per check allowed while paused, for the probe and noise.
+const leak_paused_slack: u32 = 64;
 var g_leak_next_check: u64 = 0;
 var g_leak_baseline: ?u32 = null;
 var g_leak_last: u32 = 0;
-var g_leak_restarts: u32 = 0;
-var g_leak_at_restart: ?u32 = null;
+var g_leak_paused = false;
+/// Set for the one frame that probes whether the compositor takes frames.
+var g_leak_probe = false;
+/// Mappings just before the last probe frame.
+var g_leak_before_probe: ?u32 = null;
+/// OpenXR was abandoned: its calls would hang, so shutdown skips them.
+var g_leak_abandoned = false;
 var g_leak_buf: [64 * 1024]u8 = undefined;
 
 /// Counts the lines of /proc/self/maps that map /dev/dri. The file can pass
@@ -1560,6 +1573,7 @@ fn driMappings() ?u32 {
 }
 
 fn leakGuard(now: u64) void {
+    g_leak_probe = false;
     if (now < g_leak_next_check) return;
     g_leak_next_check = now + leak_check_period_ns;
     if (getenv("WINS_XR_LEAK_GUARD")) |v| {
@@ -1567,38 +1581,32 @@ fn leakGuard(now: u64) void {
     }
     const count = driMappings() orelse return;
     defer g_leak_last = count;
-    if (g_leak_at_restart) |before| {
-        g_leak_at_restart = null;
-        std.debug.print("[WINS:XR] /dev/dri mappings after the restart: {d} (were {d})\n", .{ count, before });
-        if (count + leak_margin / 2 > before) {
-            std.debug.print("[WINS:XR] the restart did not release the leaked GPU buffers; showing the window only\n", .{});
-            shutdown();
-            return;
-        }
-        g_leak_baseline = count;
-        return;
-    }
     const baseline = g_leak_baseline orelse {
         g_leak_baseline = count;
         return;
     };
-    if (count < baseline) g_leak_baseline = count;
-    if (count < baseline + leak_margin or count <= g_leak_last) return;
-    std.debug.print("[WINS:XR] /dev/dri mappings climbed from {d} to {d} ({d} in the last check); the runtime is leaking GPU buffers\n", .{ baseline, count, @as(i64, count) - g_leak_last });
-    if (g_leak_restarts >= leak_max_restarts) {
-        std.debug.print("[WINS:XR] restarted {d} times already; showing the window only\n", .{g_leak_restarts});
-        shutdown();
-        return;
+    if (!g_leak_paused) {
+        if (count < baseline) g_leak_baseline = count;
+        if (count < baseline + leak_margin or count <= g_leak_last) return;
+        std.debug.print("[WINS:XR] /dev/dri mappings climbed from {d} to {d}: the compositor is not taking frames (headset in standby?); pausing the headset image\n", .{ baseline, count });
+        g_leak_paused = true;
+    } else if (g_leak_before_probe) |before| {
+        if (count <= before) {
+            std.debug.print("[WINS:XR] the compositor takes frames again; resuming the headset image ({d} mappings stay leaked)\n", .{count -| baseline});
+            g_leak_paused = false;
+            g_leak_before_probe = null;
+            g_leak_baseline = count;
+            return;
+        }
+        if (count > before + leak_paused_slack) {
+            std.debug.print("[WINS:XR] /dev/dri mappings still climb ({d} to {d}) without rendering; leaving OpenXR alone and showing the window only\n", .{ before, count });
+            g_leak_abandoned = true;
+            g_state = .off;
+            return;
+        }
     }
-    g_leak_restarts += 1;
-    std.debug.print("[WINS:XR] restarting the XR session ({d} of {d})\n", .{ g_leak_restarts, leak_max_restarts });
-    if (g_state == .running) _ = x.xrRequestExitSession(g_session);
-    teardown();
-    g_format_try_count = 0;
-    g_state = .unknown;
-    g_leak_at_restart = count;
-    // vrclient needs a moment to drop its device; check a period later.
-    g_leak_next_check = now + 2 * leak_check_period_ns;
+    g_leak_before_probe = count;
+    g_leak_probe = true;
 }
 
 /// Hand the finished frame to the headset: one image for both eyes, or one
@@ -1620,7 +1628,7 @@ pub fn present(left: Eye, right: Eye) void {
     if (g_state == .off) return;
     if (g_immersive) {
         leakGuard(nowNs());
-        if (g_state == .unknown or g_state == .off) return;
+        if (g_state == .off) return;
     }
     pollEvents();
     if (g_state != .running) return;
@@ -1672,7 +1680,8 @@ pub fn present(left: Eye, right: Eye) void {
     const proj: CompositionLayerProjection = .{ .space = g_space, .viewCount = proj_views.len, .views = &proj_views };
     const layers = [_]*const anyopaque{&proj};
     var rendered = false;
-    const can_render = valid_views and eyes[0].width != 0 and eyes[0].height != 0;
+    const can_render = valid_views and eyes[0].width != 0 and eyes[0].height != 0 and
+        (!g_leak_paused or g_leak_probe);
     if (can_render) {
         beginProjection();
         defer endProjection();
@@ -1722,6 +1731,7 @@ pub fn present(left: Eye, right: Eye) void {
 
 /// Close the session before the GL context goes away.
 pub fn shutdown() void {
+    if (g_leak_abandoned) return;
     if (g_state == .idle or g_state == .running) {
         if (g_state == .running) _ = x.xrRequestExitSession(g_session);
         teardown();

@@ -556,6 +556,16 @@ var g_view_uniform: host.GLint = -1;
 var g_gamma_tex: host.GLuint = 0;
 var g_gamma_on: host.GLint = -1;
 
+/// The HUD layer to show this frame, or 0 when nothing drew into it.
+var g_hud_texture: host.GLuint = 0;
+var g_hud_uniform: host.GLint = -1;
+/// The HUD panel's height relative to the game image's.
+var g_hud_scale: f32 = 0.6;
+
+pub fn setHudLayer(tex: host.GLuint) void {
+    g_hud_texture = tex;
+}
+
 pub fn setGammaTexture(tex: host.GLuint) void {
     g_gamma_tex = tex;
 }
@@ -1106,6 +1116,7 @@ fn setup() bool {
     if (!setupProjection()) return false;
     g_screen_width = envFloat("WINS_XR_SCREEN_WIDTH", g_screen_width);
     g_screen_distance = envFloat("WINS_XR_SCREEN_DISTANCE", g_screen_distance);
+    g_hud_scale = std.math.clamp(envFloat("WINS_XR_HUD_SCALE", g_hud_scale), 0.1, 2.0);
     std.debug.print("[WINS:XR] session created (OpenGL {d}.{d} to {d}.{d}, format 0x{x}); screen {d} m wide at {d} m\n", .{
         req.minApiVersionSupported >> 48, (req.minApiVersionSupported >> 32) & 0xffff,
         req.maxApiVersionSupported >> 48, (req.maxApiVersionSupported >> 32) & 0xffff,
@@ -1233,6 +1244,10 @@ const projection_fragment =
     \\uniform sampler2D gamma_ramp;
     \\uniform int gamma_on;
     \\uniform vec4 view_params[4];
+    \\uniform sampler2D hud_image;
+    \\// xy: the HUD panel's half extent as view tangents, or 0 to lay the
+    \\// layer over the game image; z: 1 when there is a HUD layer.
+    \\uniform vec4 hud_params;
     \\in vec2 screen_uv;
     \\out vec4 color;
     \\float luma(vec3 rgb) {
@@ -1283,14 +1298,26 @@ const projection_fragment =
     \\        return;
     \\    // Immersive rays are expressed in the rendered head pose's basis.
     \\    vec2 uv;
+    \\    vec2 hud_uv;
     \\    if (view_params[3].w > 0.5) {
-    \\        uv = 0.5 + (ray.xy / -ray.z) * screen.xy * vec2(0.5, -0.5);
+    \\        vec2 tangent = ray.xy / -ray.z;
+    \\        uv = 0.5 + tangent * screen.xy * vec2(0.5, -0.5);
+    \\        hud_uv = hud_params.x > 0.0 ? 0.5 + tangent / hud_params.xy * vec2(0.5, -0.5) : uv;
     \\    } else {
     \\        vec2 hit = origin.xy + ray.xy * ((-screen.z - origin.z) / ray.z);
     \\        uv = hit / vec2(screen.x, -screen.y) + 0.5;
+    \\        hud_uv = uv;
     \\    }
-    \\    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))))
-    \\        color = vec4(apply_gamma(sample_game(uv)), 1.0);
+    \\    bool in_game = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
+    \\    vec3 rgb = in_game ? sample_game(uv) : color.rgb;
+    \\    if (hud_params.z > 0.5 && all(greaterThanEqual(hud_uv, vec2(0.0))) && all(lessThanEqual(hud_uv, vec2(1.0)))) {
+    \\        // The layer is premultiplied by coverage.
+    \\        vec4 hud = texture(hud_image, hud_uv);
+    \\        rgb = hud.rgb + rgb * (1.0 - hud.a);
+    \\        in_game = true;
+    \\    }
+    \\    if (in_game)
+    \\        color = vec4(apply_gamma(rgb), 1.0);
     \\}
 ;
 
@@ -1319,6 +1346,8 @@ fn setupProjection() bool {
     gl.glUseProgram(g_program);
     gl.glUniform1i(gl.glGetUniformLocation(g_program, "game_image"), 0);
     gl.glUniform1i(gl.glGetUniformLocation(g_program, "gamma_ramp"), 1);
+    gl.glUniform1i(gl.glGetUniformLocation(g_program, "hud_image"), 2);
+    g_hud_uniform = gl.glGetUniformLocation(g_program, "hud_params");
     g_gamma_on = gl.glGetUniformLocation(g_program, "gamma_on");
     gl.glUseProgram(0);
     gl.glGenFramebuffers(g_fbo.len, &g_fbo[0]);
@@ -1355,6 +1384,9 @@ fn beginProjection() void {
     gl.glActiveTexture(0x84C1); // GL_TEXTURE1
     gl.glBindSampler(1, 0);
     gl.glBindTexture(GL_TEXTURE_2D, g_gamma_tex);
+    gl.glActiveTexture(0x84C2); // GL_TEXTURE2
+    gl.glBindSampler(2, 0);
+    gl.glBindTexture(GL_TEXTURE_2D, g_hud_texture);
     gl.glActiveTexture(0x84C0);
 }
 
@@ -1362,6 +1394,8 @@ fn endProjection() void {
     const gl = &host.gl;
     gl.glDisable(0x8DB9); // GL_FRAMEBUFFER_SRGB
     gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    gl.glActiveTexture(0x84C2);
+    gl.glBindTexture(GL_TEXTURE_2D, 0);
     gl.glActiveTexture(0x84C1);
     gl.glBindTexture(GL_TEXTURE_2D, 0);
     gl.glActiveTexture(0x84C0);
@@ -1457,8 +1491,16 @@ fn renderView(sc: *const Swapchain, view: View, eye: Eye, source: ?ImmersiveSour
             params[12..16].* = .{ game.projection[0], game.projection[1], 1, 1 };
             params[11] = @floatFromInt(@intFromBool(g_comfort.load(.monotonic) & comfort_aa != 0));
         }
+        // The game lays out its 2D layer for 4:3 and stretches it over the
+        // whole image. The panel gives it back its shape.
+        var hud = [4]f32{ 0, 0, @floatFromInt(@intFromBool(g_hud_texture != 0)), 0 };
+        if (source) |game| {
+            hud[1] = g_hud_scale / game.projection[1];
+            hud[0] = hud[1] * 4.0 / 3.0;
+        }
         gl.glViewport(0, 0, @intCast(sc.width), @intCast(sc.height));
         gl.glUniform4fv(g_view_uniform, 4, &params);
+        gl.glUniform4fv(g_hud_uniform, 1, &hud);
         gl.glDrawArrays(0x0004, 0, 3); // GL_TRIANGLES
     } else std.debug.print("[WINS:XR] projection framebuffer is incomplete\n", .{});
     gl.glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);

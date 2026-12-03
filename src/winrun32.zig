@@ -6423,6 +6423,8 @@ const Tr7Game = struct {
     settings_fullscreen: ?usize,
     /// The camera code that the VR and FOV hooks patch.
     camera: *const tr7_camera.Addresses,
+    /// The 2D drawables that immersive VR sorts, or null where unknown.
+    hud: ?*const tr7_hud.Addresses,
     /// The registry key with the game's settings, in the lower case
     /// the registry layer compares with.
     registry_key: []const u8,
@@ -6431,6 +6433,7 @@ const Tr7Game = struct {
 };
 
 const tr7_camera = @import("wins_tr7_camera.zig");
+const tr7_hud = @import("wins_tr7_hud.zig");
 
 const tr7_games = [_]Tr7Game{
     .{
@@ -6443,6 +6446,7 @@ const tr7_games = [_]Tr7Game{
         .height_imm = 0x46a6,
         .settings_fullscreen = null,
         .camera = &tr7_camera.legend,
+        .hud = &tr7_hud.legend,
         .registry_key = "hkcu\\software\\crystal dynamics\\tomb raider: legend",
         .docs_dir = "/My Documents/Tomb Raider - Legend",
     },
@@ -6462,6 +6466,7 @@ const tr7_games = [_]Tr7Game{
         // itself (WINS_FULLSCREEN), so accept the dialog as windowed.
         .settings_fullscreen = 0x0067ba18,
         .camera = &tr7_camera.anniversary,
+        .hud = null,
         .registry_key = "hkcu\\software\\crystal dynamics\\tomb raider: anniversary",
         .docs_dir = "/My Documents/Eidos/Tomb Raider - Anniversary",
     },
@@ -6556,6 +6561,7 @@ fn patchTr7Image(file: []const u8, image: []u8) void {
     if (@import("wins_xr.zig").requested()) extra_dlls_mod.tr7_vr_widescreen_key = game.registry_key;
     patchTr7Resolution(image);
     tr7_camera.install(image, game.camera);
+    if (game.hud) |hud| if (@import("wins_xr.zig").immersiveRequested()) tr7_hud.install(image, hud);
     if (getenv("WINS_TR7_MENU_HOOK")) |raw| {
         const path = std.mem.sliceTo(raw, 0);
         const hook = mapTr7MenuHook(path) catch |err| {

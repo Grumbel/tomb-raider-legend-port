@@ -635,6 +635,7 @@ const ColorRef = struct { tex: host.GLuint, target: host.GLenum = GL_TEXTURE_2D,
 /// The GPU texture (and level) behind a colour surface the device renders
 /// into or copies from. The back buffer is the presentation texture.
 fn colorOf(dev: *Device, s: *d3d.WinsSurface9) ColorRef {
+    if (g_hud_pass and s == g_hud_target) return .{ .tex = g_hud_tex, .level = 0 };
     if (d3d.deviceRenderTarget(dev)) |bb| {
         if (s == bb) return .{ .tex = g_color[g_eye], .level = 0 };
     }
@@ -1382,6 +1383,8 @@ pub const DrawJob = struct {
     up_stride: u32 = 0,
     up_ib: ?[*]const u8 = null,
     up_ib_format: u32 = 0,
+    /// The draw belongs to the head-up display layer (see `hud_drawing`).
+    hud: bool = false,
 };
 
 fn vertexCount(prim: u32, n: u32) ?struct { mode: host.GLenum, count: u64 } {
@@ -1621,6 +1624,16 @@ fn drawJob(raw: ?*anyopaque) void {
     c_in_draw = true;
     defer c_in_draw = false;
     resumeGuestQuery();
+    if (if (job.hud) hudTarget(job.dev) else null) |target| {
+        // One draw for both eyes: the layer has no depth of its own.
+        g_hud_target = target;
+        g_hud_pass = true;
+        defer g_hud_pass = false;
+        g_hud_used = true;
+        drawEye(job);
+        c_rs_valid = false;
+        return;
+    }
     drawEye(job);
     if (stereo_mode != .off) {
         pauseGuestQuery();
@@ -1660,6 +1673,7 @@ fn drawEye(job: *DrawJob) void {
 
     applyTargetState(dev);
     applyRenderStates(dev);
+    if (g_hud_pass) hudBlend(dev);
     profLap(&mark, .state);
     useProgram(prog.prog);
     const sh = programShadow(prog);
@@ -1674,7 +1688,7 @@ fn drawEye(job: *DrawJob) void {
     }
     if (prog.loc_stereo >= 0) {
         const pretransformed = if (prog.fixed_key) |fk| prog.vs == null and fk.pretransformed else false;
-        const shift = if (pretransformed) null else stereoShift(dev);
+        const shift = if (pretransformed or g_hud_pass) null else stereoShift(dev);
         const physical_shift = if (shift != null) xr.eyeProjectionShift(g_eye) else null;
         const sv = [4]f32{
             physical_shift orelse shift orelse 0,
@@ -2510,6 +2524,7 @@ fn glUniformMatrix4fv(loc: host.GLint, m: *const [16]f32) void {
 }
 
 pub fn draw(job: *DrawJob) void {
+    job.hud = hud_layer_enabled and hud_drawing;
     if (!prof_enabled) return host.run(&drawJob, job);
     const started = profNow();
     host.run(&drawJob, job);
@@ -2764,10 +2779,23 @@ fn presentJob(raw: ?*anyopaque) void {
 
 fn presentImages(eyes: [2]host.GLuint, w: u32, h: u32, frame: u64) void {
     g_presented = .{ w, h };
+    presents +%= 1;
     syncGamma();
+    pauseGuestQuery();
     const gl = &host.gl;
     const left: xr.Eye = .{ .fbo = eyes[0], .width = w, .height = h };
     const stereo = stereo_mode != .off and eyes[1] != 0;
+    const right: xr.Eye = if (stereo) .{ .fbo = eyes[1], .width = w, .height = h } else left;
+    // With a HUD layer, the headset takes the game image without the HUD
+    // first. The window then shows the HUD over the image, as the game drew it.
+    const hud = g_hud_used and g_hud_size[0] == w and g_hud_size[1] == h;
+    if (hud_layer_enabled) {
+        xr.setHudLayer(if (hud) g_hud_tex else 0);
+        xr.present(left, right);
+        if (hud) {
+            for (eyes[0..@as(usize, if (stereo) 2 else 1)]) |fbo| compositeHud(fbo, w, h);
+        }
+    }
     if (stereo) {
         stereoPresent(eyes, w, h, frame);
     } else {
@@ -2776,9 +2804,180 @@ fn presentImages(eyes: [2]host.GLuint, w: u32, h: u32, frame: u64) void {
         gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
         blitToWindow(eyes[0], w, h, host.width, host.height);
     }
-    pauseGuestQuery();
-    const right: xr.Eye = if (stereo) .{ .fbo = eyes[1], .width = w, .height = h } else left;
-    xr.present(left, right);
+    if (g_hud_used) clearHud();
+    if (!hud_layer_enabled) xr.present(left, right);
+}
+
+// ---- HUD layer ----------------------------------------------------------------
+
+/// Set by the game hooks (wins_tr7_hud.zig) when HUD draws get a layer of
+/// their own, for immersive VR.
+pub var hud_layer_enabled = false;
+/// Set by the game hooks on the guest's render thread while it issues a
+/// HUD draw. `draw` copies it into the job before handing it over.
+pub var hud_drawing = false;
+/// Counts presents, so the game hooks can tell frames apart.
+pub var presents: u32 = 0;
+
+/// The HUD layer: premultiplied colour over a transparent background, the
+/// size of the back buffer. It is cleared after every present.
+var g_hud_tex: host.GLuint = 0;
+var g_hud_fbo: host.GLuint = 0;
+var g_hud_size = [2]u32{ 0, 0 };
+var g_hud_used = false;
+/// A HUD draw is executing: the back buffer stands for the layer.
+var g_hud_pass = false;
+var g_hud_prog: host.GLuint = 0;
+var g_hud_vao: host.GLuint = 0;
+var g_hud_failed = false;
+
+/// The surface a HUD draw targets in place of the layer.
+var g_hud_target: ?*d3d.WinsSurface9 = null;
+/// The surface most recently shown by an additional swap chain. Legend
+/// renders into one; the implicit back buffer is a 2x2 dummy.
+var g_present_surface: ?*d3d.WinsSurface9 = null;
+
+/// The presented surface a HUD draw renders into, which the layer stands in
+/// for, or null when the draw goes to some other target.
+fn hudTarget(dev: *Device) ?*d3d.WinsSurface9 {
+    const target = dev.render_targets[0] orelse return null;
+    const shown = target == g_present_surface or target == d3d.deviceRenderTarget(dev);
+    if (!shown or !ensureHudLayer(target.width, target.height)) return null;
+    return target;
+}
+
+fn ensureHudLayer(w: u32, h: u32) bool {
+    if (g_hud_size[0] == w and g_hud_size[1] == h) return true;
+    // The layer holds one frame; a different size starts a new one.
+    if (g_hud_used and g_hud_size[0] != 0) std.debug.print("[WINS:D3D9:GL] HUD layer resized to {d}x{d}\n", .{ w, h });
+    const gl = &host.gl;
+    if (g_hud_tex == 0) {
+        gl.glGenTextures(1, &g_hud_tex);
+        gl.glGenFramebuffers(1, &g_hud_fbo);
+    }
+    gl.glBindTexture(GL_TEXTURE_2D, g_hud_tex);
+    gl.glTexParameteri(GL_TEXTURE_2D, 0x2801, 0x2601); // MIN_FILTER LINEAR
+    gl.glTexParameteri(GL_TEXTURE_2D, 0x2800, 0x2601); // MAG_FILTER LINEAR
+    gl.glTexParameteri(GL_TEXTURE_2D, 0x2802, 0x812F); // WRAP_S CLAMP_TO_EDGE
+    gl.glTexParameteri(GL_TEXTURE_2D, 0x2803, 0x812F); // WRAP_T CLAMP_TO_EDGE
+    gl.glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, @intCast(w), @intCast(h), 0, GL_BGRA, GL_UNSIGNED_BYTE, null); // RGBA8
+    gl.glBindTexture(GL_TEXTURE_2D, 0);
+    gl.glBindFramebuffer(GL_FRAMEBUFFER, g_hud_fbo);
+    gl.glFramebufferTexture2D(GL_FRAMEBUFFER, 0x8CE0, GL_TEXTURE_2D, g_hud_tex, 0);
+    g_hud_size = .{ w, h };
+    clearHud();
+    // Bindings and state changed behind the draw caches.
+    cacheReset();
+    return true;
+}
+
+fn clearHud() void {
+    const gl = &host.gl;
+    gl.glBindFramebuffer(GL_FRAMEBUFFER, g_hud_fbo);
+    gl.glDisable(GL_SCISSOR_TEST);
+    gl.glColorMask(1, 1, 1, 1);
+    gl.glClearColor(0, 0, 0, 0);
+    gl.glClear(0x4000);
+    g_hud_used = false;
+    c_fbo = unknown;
+    c_rs_valid = false;
+}
+
+/// Blending into the layer keeps colour premultiplied by coverage: alpha
+/// accumulates as "over" for translucent draws and stays put for additive
+/// ones, which the composite then adds.
+fn hudBlend(dev: *const Device) void {
+    const rs = &dev.render_states;
+    if (rs[27] == 0) return;
+    var src = rs[19];
+    var dst = rs[20];
+    if (src == 12) { // BOTHSRCALPHA
+        src = 5;
+        dst = 6;
+    } else if (src == 13) { // BOTHINVSRCALPHA
+        src = 6;
+        dst = 5;
+    }
+    const alpha: [2]host.GLenum = switch (dst) {
+        2 => .{ 0, 1 }, // ONE: ZERO, ONE
+        6 => .{ 1, 0x0303 }, // INVSRCALPHA: ONE, ONE_MINUS_SRC_ALPHA
+        else => return,
+    };
+    const gl = &host.gl;
+    gl.glBlendFuncSeparate(blendFactor(src, true), blendFactor(dst, false), alpha[0], alpha[1]);
+    gl.glBlendEquationSeparate(blendOp(rs[171]), 0x8006); // FUNC_ADD
+}
+
+const hud_fragment =
+    \\#version 130
+    \\uniform sampler2D hud;
+    \\out vec4 color;
+    \\void main() {
+    \\    color = texelFetch(hud, ivec2(gl_FragCoord.xy), 0);
+    \\}
+;
+
+fn ensureHudProgram() bool {
+    if (g_hud_prog != 0) return true;
+    if (g_hud_failed) return false;
+    g_hud_failed = true;
+    const gl = &host.gl;
+    const vs = host.compileShader(0x8B31, gamma_vertex, "HUD vertex");
+    if (vs == 0) return false;
+    defer gl.glDeleteShader(vs);
+    const fs = host.compileShader(0x8B30, hud_fragment, "HUD fragment");
+    if (fs == 0) return false;
+    defer gl.glDeleteShader(fs);
+    const prog = gl.glCreateProgram();
+    gl.glAttachShader(prog, vs);
+    gl.glAttachShader(prog, fs);
+    gl.glLinkProgram(prog);
+    var linked: host.GLint = 0;
+    gl.glGetProgramiv(prog, 0x8B82, &linked);
+    if (linked == 0) {
+        gl.glDeleteProgram(prog);
+        std.debug.print("[WINS:D3D9:GL] HUD program failed to link\n", .{});
+        return false;
+    }
+    gl.glUseProgram(prog);
+    gl.glUniform1i(gl.glGetUniformLocation(prog, "hud"), 0);
+    gl.glUseProgram(0);
+    gl.glGenVertexArrays(1, &g_hud_vao);
+    g_hud_prog = prog;
+    g_hud_failed = false;
+    return true;
+}
+
+/// Draws the HUD layer over a game image of the same size.
+fn compositeHud(fbo: host.GLuint, w: u32, h: u32) void {
+    if (!ensureHudProgram()) return;
+    const gl = &host.gl;
+    gl.glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    gl.glDisable(GL_SCISSOR_TEST);
+    gl.glDisable(GL_DEPTH_TEST);
+    gl.glDisable(GL_STENCIL_TEST);
+    gl.glDisable(GL_CULL_FACE);
+    gl.glDisable(GL_ALPHA_TEST);
+    gl.glDisable(0x8DB9); // GL_FRAMEBUFFER_SRGB
+    for (0..8) |i| gl.glDisable(0x3000 + @as(host.GLenum, @intCast(i))); // CLIP_DISTANCE
+    gl.glPolygonMode(0x0408, 0x1B02); // FRONT_AND_BACK, FILL
+    gl.glColorMask(1, 1, 1, 1);
+    gl.glEnable(GL_BLEND);
+    gl.glBlendFuncSeparate(1, 0x0303, 0, 1); // ONE, ONE_MINUS_SRC_ALPHA; keep alpha
+    gl.glBlendEquationSeparate(0x8006, 0x8006);
+    gl.glViewport(0, 0, @intCast(w), @intCast(h));
+    gl.glUseProgram(g_hud_prog);
+    gl.glBindVertexArray(g_hud_vao);
+    gl.glActiveTexture(0x84C0);
+    gl.glBindSampler(0, 0);
+    gl.glBindTexture(GL_TEXTURE_2D, g_hud_tex);
+    gl.glDrawArrays(0x0004, 0, 3);
+    gl.glBindTexture(GL_TEXTURE_2D, 0);
+    gl.glBindVertexArray(0);
+    gl.glUseProgram(0);
+    gl.glDisable(GL_BLEND);
+    c_fbo = unknown;
+    c_rs_valid = false;
 }
 
 pub fn present(frame: u64) void {
@@ -2791,6 +2990,7 @@ const SwapSurfaceJob = struct { dev: *Device, surface: *d3d.WinsSurface9, ok: bo
 fn swapSurfaceJob(raw: ?*anyopaque) void {
     const job: *SwapSurfaceJob = @ptrCast(@alignCast(raw.?));
     var mark: u64 = if (prof_enabled) profNow() else 0;
+    g_present_surface = job.surface;
     if (!bindCopy(job.dev, 0, job.surface)) return;
     var eyes = [2]host.GLuint{ g_copy_fbo[0], 0 };
     if (stereo_mode != .off) {

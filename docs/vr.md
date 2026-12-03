@@ -61,7 +61,16 @@ enough for both eyes, and the projection shader maps it into each eye's
 asymmetric FOV using Legend's native viewport calibration. The game
 camera samples the headset pose for the frame being submitted. Fast
 head motion can expose the source image's edge.
-The HUD is part of the game image and can be cropped at the edges.
+
+The HUD gets a layer of its own (Legend only). The game lays out its 2D
+interface for 4:3 and stretches it over the whole image, so in the
+headset it would be too narrow and cut off at the lens edges. Immersive
+mode shows the layer as a 4:3 panel that follows the head, 0.6 times
+the height of the game image (`WINS_XR_HUD_SCALE`). The cutscene
+letterbox bars are not drawn. Screen fades and the markers drawn at
+points in the world (lock-on, caution, ledge-grab hand) stay in the game
+image. Menus and the pause menu are on the HUD panel too. The desktop
+mirror shows the layer over the full image, as the game drew it.
 
 Immersive mode reports the headset render size to Legend's graphics
 adapter. Both windowed and fullscreen game settings use that size.
@@ -119,6 +128,7 @@ authored camera settings. The headset's optical FOV comes from OpenXR.
 | `WINS_XR` | off | `1` shows the game in the headset |
 | `WINS_XR_SCREEN_WIDTH` | `3.0` | Width of the virtual screen, in meters |
 | `WINS_XR_SCREEN_DISTANCE` | `2.5` | Distance of the virtual screen, in meters |
+| `WINS_XR_HUD_SCALE` | `0.6` | Height of the immersive HUD panel relative to the game image |
 | `WINS_XR_STATS` | `1` | `0` hides the per-second frame timings |
 | `XR_RUNTIME_JSON` | see below | OpenXR runtime manifest, which must be 32-bit |
 
@@ -232,6 +242,19 @@ The translator recognizes the bare projection, with
 `c3 = (0, 0, 1, 0)` and no rotation. It takes the depth mapping
 `z = A·depth − B` from it. The shader recovers the depth from `z / w`,
 which also works for positions scaled by the CPU.
+
+In immersive mode, hooks in Legend's `BasicDrawable::Draw` sort the 2D
+drawables, using addresses and rules from Rototrobot's
+[Tomb Raider Legend VR mod](https://github.com/RototRobot/Tomb-Raider-Legend-VR-Port)
+(`src/wins_tr7_hud.zig`). Draws of a `HUDDrawable` go into the HUD
+layer, an RGBA texture the size of the presented image, drawn once for
+both eyes. Blending into it keeps the colour premultiplied by coverage,
+so the projection shader composites it with `hud + scene * (1 - alpha)`.
+These stay in the game image: `SimpleDrawable`s, world markers (their
+texture pages, and the pages in the world-sprite table at `0x011186AC`),
+and the fades from `GAMELOOP_HandleScreenWipes`. Those fades go into
+whatever 2D batch is open, so each of their `DrawQuads2D` calls gets a
+batch of its own, which is remembered for that frame.
 
 Legend draws part of the scene into a 400×300 target and composites it,
 so scaled copies of the scene get the same clip-space shift. Glow and

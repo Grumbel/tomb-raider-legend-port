@@ -65,6 +65,10 @@ immersive VR share Legend's hooks but are untested with a headset. See
 - [Vendored sources](external/README.md): WINS and the menu hook,
   their revisions and how to build them.
 
+## Links
+
+- [github:RototRobot/Tomb-Raider-Legend-VR-Port](https://github.com/RototRobot/Tomb-Raider-Legend-VR-Port) — another VR version with some more camera options
+
 ## License
 
 The vendored projects keep their own licenses: see `external/`.

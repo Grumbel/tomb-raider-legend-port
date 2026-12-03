@@ -1523,13 +1523,12 @@ fn resizeProjection(game_w: u32, game_h: u32) void {
 /// GPU wait until then, and a session created again never reaches the
 /// headset, so the session is kept.
 ///
-/// While the runtime says not to render, or while the guard below sees
-/// the mappings climb, the frame loop runs once a second (`idle_frame_ns`),
+/// While the runtime says not to render, the frame loop runs once a second (`idle_frame_ns`),
 /// and the window keeps its own pace. That cuts the leak from 450 to about
 /// 6 mappings a second. Full rate returns with the first frame the runtime
-/// wants rendered. The guard counts the mappings every two seconds, and if
-/// they ever pass `leak_cap` it leaves OpenXR alone for the rest of the run
-/// instead of crashing. WINS_XR_LEAK_GUARD=0 turns the guard off.
+/// wants rendered. The guard counts the mappings every two seconds, logs
+/// them while they are high and moving, and if they ever pass `leak_cap`
+/// it leaves OpenXR alone for the rest of the run instead of crashing. WINS_XR_LEAK_GUARD=0 turns the guard off.
 const idle_frame_ns: u64 = 1_000_000_000;
 const leak_check_period_ns: u64 = 2_000_000_000;
 const leak_margin: u32 = 1000;
@@ -1539,7 +1538,6 @@ var g_idle_logged = false;
 var g_leak_next_check: u64 = 0;
 var g_leak_baseline: ?u32 = null;
 var g_leak_last: u32 = 0;
-var g_leak_paused = false;
 /// OpenXR was abandoned: its calls would hang, so shutdown skips them.
 var g_leak_abandoned = false;
 var g_leak_buf: [64 * 1024]u8 = undefined;
@@ -1554,7 +1552,7 @@ fn frameDue(now: u64) bool {
 /// Called after each xrWaitFrame: holds the loop back while the runtime
 /// takes no frames.
 fn noteFrameState(fs: *const FrameState, now: u64) void {
-    const idle = fs.shouldRender == 0 or g_leak_paused;
+    const idle = fs.shouldRender == 0;
     g_idle_until = if (idle) now + idle_frame_ns else 0;
     if (idle != g_idle_logged) {
         g_idle_logged = idle;
@@ -1619,16 +1617,16 @@ fn leakGuard(now: u64) void {
         g_state = .off;
         return;
     }
-    if (!g_leak_paused) {
-        if (count < baseline) g_leak_baseline = count;
-        if (count < baseline + leak_margin or count <= g_leak_last) return;
-        std.debug.print("[WINS:XR] /dev/dri mappings climbed from {d} to {d}: the compositor takes no frames\n", .{ baseline, count });
-        g_leak_paused = true;
-        g_idle_until = now + idle_frame_ns;
-    } else if (count <= g_leak_last) {
-        std.debug.print("[WINS:XR] /dev/dri mappings hold at {d}; resuming\n", .{count});
-        g_leak_paused = false;
-        g_leak_baseline = @min(baseline, count);
+    if (count < baseline) g_leak_baseline = count;
+    // Report the count while it is high and moving, to see what the leak
+    // does in each runtime state.
+    if (count >= baseline + leak_margin and count != g_leak_last) {
+        std.debug.print("[WINS:XR] /dev/dri mappings {d} ({d:.0}/s; baseline {d}); runtime {s}\n", .{
+            count,
+            @as(f64, @floatFromInt(@as(i64, count) - g_leak_last)) * 1e9 / @as(f64, @floatFromInt(leak_check_period_ns)),
+            baseline,
+            if (g_idle_logged) "takes no frames" else "takes frames",
+        });
     }
 }
 

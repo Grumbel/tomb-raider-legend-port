@@ -7,7 +7,7 @@ screen, so that depth can be checked from screenshots without a headset.
 ## Run in stereo
 
 ```sh
-WINS_STEREO=cross nix run
+WINS_STEREO=cross nix run .#legend
 ```
 
 The window becomes twice as wide and shows both eyes side by side.
@@ -35,15 +35,15 @@ lists the frames as `capture:` lines.
 ## Run in a headset
 
 ```sh
-nix run . -- --vr                      # stereo virtual screen
-WINS_STEREO=0 nix run . -- --vr        # mono virtual screen
-nix run . -- --vr-head-tracking --fov 85
+nix run .#legend -- --vr                      # stereo virtual screen
+WINS_STEREO=0 nix run .#legend -- --vr        # mono virtual screen
+nix run .#legend -- --vr-head-tracking --fov 85
 ```
 
 For immersive third-person play:
 
 ```sh
-nix run . -- --vr-immersive
+nix run .#legend -- --vr-immersive
 ```
 
 Legend keeps its third-person camera and controls. The headset's
@@ -91,7 +91,7 @@ Set `WINS_XR_ANTIALIAS=0` or `WINS_XR_HORIZON_LOCK=0` to disable either.
 To change those settings while playing, launch the debug menu build:
 
 ```sh
-nix run .#with-menu-hook -- --vr-immersive
+nix run .#legend-with-menu-hook -- --vr-immersive
 ```
 
 Hold both bumpers and press View/Back to open the menu. While it is

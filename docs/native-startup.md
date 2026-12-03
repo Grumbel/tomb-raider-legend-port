@@ -10,12 +10,12 @@ Keep the older executable with its own Bigfile set.
 On x86-64 Linux with flakes enabled and a Wayland or X11 session:
 
 ```sh
-nix build
-nix run
-nix run . -- --help
-nix run . -- --resolution 1920x1080
-nix run . -- --fullscreen --resolution 1920x1080
-nix run . -- "/path/to/Tomb Raider - Legend"
+nix build .#legend
+nix run .#legend
+nix run .#legend -- --help
+nix run .#legend -- --resolution 1920x1080
+nix run .#legend -- --fullscreen --resolution 1920x1080
+nix run .#legend -- "/path/to/Tomb Raider - Legend"
 ```
 
 With no argument, the launcher uses the older installation in
@@ -57,8 +57,8 @@ Options (`wins_reg.bin`) use
 The launcher copies legacy options and saves from the previous
 `XDG_DATA_HOME` location without overwriting files in the new locations.
 
-Run `nix run .#with-menu-hook` to launch Legend with the flake-built
-TR7 menu hook. Press F8 to open or close the overlay. The default app
+Run `nix run .#legend-with-menu-hook` to launch Legend with the flake-built
+TR7 menu hook. Press F8 to open or close the overlay. The Legend app
 also accepts `--menu-hook PATH` for a custom module. See the
 [menu hook build and launch instructions](../external/README.md).
 
@@ -75,7 +75,7 @@ DirectSound audio uses the default PulseAudio output or PipeWire's
 PulseAudio-compatible output. The flake supplies the 32-bit client
 library. Set `WINS_AUDIO=0` to disable audio on a headless run.
 
-To measure frame timing, run `WINS_D3D9_PROF=1 nix run 2>legend-profile.log`.
+To measure frame timing, run `WINS_D3D9_PROF=1 nix run .#legend 2>legend-profile.log`.
 Look for `[WINS:GL]` to identify the active 32-bit OpenGL renderer and
 `[WINS:D3D9:prof]` for FPS and render-thread timings. The profiler
 reports after each 120-frame window following a 120-frame warm-up.

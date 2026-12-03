@@ -33,14 +33,14 @@ From the repository root, cross-compile the vendored TR7 sources with
 the flake's pinned i686 MinGW toolchain.
 
 ```sh
-nix build .#menu-hook
+nix build .#menu-hook-legend
 ```
 
 The module is written to `result/lib/TR7-Menu-Hook.asi`. The flake app
 builds and passes the same module to WINS directly from the Nix store.
 
 ```sh
-nix run .#with-menu-hook -- "/path/to/game"
+nix run .#legend-with-menu-hook -- "/path/to/game"
 ```
 
 `nix build .#menu-hook-anniversary` builds the TRAE target as
@@ -64,8 +64,8 @@ msbuild TRAE-menu-hook.sln /p:Configuration=Release /p:Platform=TR7
 ```
 
 The build writes `bin/TR7/Release/TR7-Menu-Hook.asi` inside the
-vendored directory. Pass a custom module to the default app with
-`nix run . -- --menu-hook PATH`.
+vendored directory. Pass a custom module to the Legend app with
+`nix run .#legend -- --menu-hook PATH`.
 
 The launcher accepts the older Legend 1.2 executable, in which the
 upstream TR7 device-init and Present signatures each match once in

@@ -37,7 +37,8 @@ alignment, as C does.
 
 ```sh
 nix build .#winrun32          # builds the loader
-nix run                       # launcher, default game location
+nix run                       # lists the launchers
+nix run .#legend              # Legend, default game location
 ```
 
 Main code: `src/wins_d3d9.zig` (D3D9 COM layer),

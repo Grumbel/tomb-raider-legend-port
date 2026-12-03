@@ -23,7 +23,7 @@ without opening a window:
 ```sh
 SDL_VIDEO_DRIVER=offscreen WINS_AUDIO=0 WINS_D3D9_PROF=1 \
   WINS_AUTOKEYS=20:Return:8:6 SDL_NO_SIGNAL_HANDLERS=1 \
-  WINS_D3D9_CAPTURE=1000:/tmp/f:1000 timeout -k 5 90 nix run 2>prof.log
+  WINS_D3D9_CAPTURE=1000:/tmp/f:1000 timeout -k 5 90 nix run .#legend 2>prof.log
 ```
 
 Without `SDL_NO_SIGNAL_HANDLERS=1`, SDL turns SIGTERM into a quit event

@@ -172,8 +172,8 @@
           Saves are stored under ''${XDG_STATE_HOME:-$HOME/.local/state}/tomb-raider-legend.
 
           Examples:
-            nix run . -- --fullscreen --resolution 1920x1080
-            nix run . -- --menu-hook ./TR7-Menu-Hook.asi "/path/to/game"
+            nix run .#legend -- --fullscreen --resolution 1920x1080
+            nix run .#legend -- --menu-hook ./TR7-Menu-Hook.asi "/path/to/game"
 
           Build the hook with Premake's --with-wins option and the TR7
           Release configuration. See external/README.md for details.
@@ -467,19 +467,52 @@
           exec ${anniversary}/bin/tomb-raider-anniversary --menu-hook "${menuHookAnniversary}/lib/TRAE-Menu-Hook.asi" "$@"
         '';
       };
+      # Neither game is the default: `nix run` lists the launchers.
+      help = pkgs.writeShellApplication {
+        name = "tomb-raider-help";
+        text = ''
+          cat <<'HELP'
+          Tomb Raider: Legend and Anniversary for Linux (WINS loader)
+
+          Pick a game:
+            nix run .#legend                        Tomb Raider: Legend 1.2
+            nix run .#anniversary                   Tomb Raider: Anniversary
+            nix run .#legend-with-menu-hook         Legend with the TRLAU menu hook (F8)
+            nix run .#anniversary-with-menu-hook    Anniversary with the menu hook (F8)
+
+          Pass options after "--", for example:
+            nix run .#legend -- --help
+            nix run .#legend -- --fullscreen --resolution 1920x1080
+            nix run .#anniversary -- --vr "/path/to/Tomb Raider - Anniversary"
+
+          Without a game directory, the launchers look in:
+            ~/games/TombRaiderLegend/drive_c/Program Files/Tomb Raider - Legend
+            ~/games/TombRaiderAnniversary/drive_c/Program Files/Tomb Raider - Anniversary
+
+          Other outputs:
+            nix build .#winrun32                    the loader alone
+            nix build .#menu-hook-legend            TR7-Menu-Hook.asi
+            nix build .#menu-hook-anniversary       TRAE-Menu-Hook.asi
+          HELP
+        '';
+      };
     in
     {
       packages.${system} = {
-        default = legend;
-        inherit winrun32;
-        menu-hook = menuHook;
+        default = help;
+        inherit winrun32 legend anniversary;
+        menu-hook-legend = menuHook;
         menu-hook-anniversary = menuHookAnniversary;
-        with-menu-hook = withMenuHook;
+        legend-with-menu-hook = withMenuHook;
         anniversary-with-menu-hook = anniversaryWithMenuHook;
-        inherit anniversary;
       };
       apps.${system} = {
         default = {
+          type = "app";
+          program = "${help}/bin/tomb-raider-help";
+          meta.description = "List the games and how to run them";
+        };
+        legend = {
           type = "app";
           program = "${legend}/bin/tomb-raider-legend";
           meta.description = "Run the older Tomb Raider: Legend 1.2 installation";
@@ -489,7 +522,7 @@
           program = "${anniversary}/bin/tomb-raider-anniversary";
           meta.description = "Run the Tomb Raider: Anniversary installation";
         };
-        with-menu-hook = {
+        legend-with-menu-hook = {
           type = "app";
           program = "${withMenuHook}/bin/tomb-raider-legend-with-menu-hook";
           meta.description = "Run Legend 1.2 with the vendored TR7 menu hook build";
